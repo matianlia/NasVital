@@ -163,6 +163,16 @@ func partitionDeviceIDs(disk, deviceID string) map[string]bool {
 	return ids
 }
 
+func physicalDiskIDs(disk, deviceID string) map[string]bool {
+	if readText(filepath.Join(disk, "queue", "rotational")) != "0" {
+		return nil
+	}
+	if _, err := os.Stat(filepath.Join(disk, "device")); err != nil {
+		return nil
+	}
+	return partitionDeviceIDs(disk, deviceID)
+}
+
 func comparable(old, cur sample) bool {
 	elapsed := cur.at.Sub(old.at)
 	return cur.id != "" && old.id == cur.id && cur.sectors >= old.sectors &&

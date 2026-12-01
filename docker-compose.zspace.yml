@@ -1,6 +1,6 @@
 services:
   nasvital:
-    image: nasvital:nvme-write-attribution-cron
+    image: nasvital:nvme-write-attribution-details
     container_name: NasVital
     restart: unless-stopped
     network_mode: bridge

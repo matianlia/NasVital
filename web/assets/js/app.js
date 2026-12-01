@@ -2969,7 +2969,56 @@
   let attributionPending;
   let lastCronFetch = 0;
   let cronPending;
+  let selectedCronTask = "";
+  let pendingCronTask = "";
+  let lastCronTaskFetch = 0;
+  let cronTaskSequence = 0;
   const cronDetails = document.getElementById("writeAttributionCron");
+
+  function loadCronTaskDetail() {
+    if (!cronDetails || !cronDetails.open || !selectedCronTask) return Promise.resolve();
+    const task = selectedCronTask;
+    if (pendingCronTask === task) return Promise.resolve();
+    pendingCronTask = task;
+    const seq = ++cronTaskSequence;
+    lastCronTaskFetch = Date.now();
+    const panel = document.getElementById("writeAttributionTaskDetail");
+    panel.hidden = false;
+    return fetch("/api/write-attribution/cron/task?task=" + encodeURIComponent(task), { cache: "no-store" })
+      .then((r) => { if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); })
+      .then((data) => {
+        if (seq !== cronTaskSequence) return;
+        const detail = (label, value) => value ? '<div class="mini attribution-file">' + label + ' <code>' +
+          escapeHtml(value) + '</code></div>' : '';
+        const processes = (data.processes || []).map((p) => {
+          const size = fmtBytesParts(Number(p.last_write_bytes) || 0);
+          const files = (p.writable_files || []).map((f) => {
+            const evidence = [f.kind, f.filesystem, f.source, f.selected_ssd ? "所选 SSD 已关联" : "物理盘未确认"].filter(Boolean);
+            return '<li><code>' + escapeHtml(f.path) + '</code><div class="mini muted attribution-file">' +
+              escapeHtml(evidence.join(" · ")) + '</div>' +
+              detail("挂载点", f.mount) + detail("最后修改", f.modified_at) + '</li>';
+          }).join("");
+          return '<div class="writer-item"><b>PID ' + escapeHtml(p.pid) + '</b>' +
+            detail("程序路径", p.executable) + detail("脚本路径", p.task_path) +
+            detail("父进程", [p.parent, p.parent_pid ? "PID " + p.parent_pid : ""].filter(Boolean).join(" · ")) +
+            detail("服务分组", p.cgroup) +
+            (p.last_write_at ? detail("最近一次采样写入（所有盘）", p.last_write_at + " · " + size.num + " " + size.unit) : "") +
+            (files ? '<b class="mini">当前可写文件</b><ul class="attribution-task-files">' + files + '</ul>' :
+              '<p class="mini muted">本轮未看到可读取的可写文件。任务可能已经关闭了文件。</p>') + '</div>';
+        }).join("");
+        const html = '<h3>' + escapeHtml(task) + ' 的进程与文件</h3>' +
+          (task === "file_search_server" ? '<p class="mini muted">名称提示它可能与文件搜索或索引有关。可用下方程序路径和索引文件线索核对。</p>' : '') +
+          (processes ? processes + '<p class="mini muted">文件路径和修改时间用于定位活动。写入量按进程统计。</p>' :
+            '<p class="empty-inline">本轮未捕捉到这个任务的运行进程。</p>');
+        if (panel.innerHTML !== html) panel.innerHTML = html;
+      })
+      .catch(() => {
+        if (seq === cronTaskSequence) panel.textContent = "读取任务详情失败。请确认已开启进程 I/O。";
+      })
+      .finally(() => {
+        if (seq === cronTaskSequence) pendingCronTask = "";
+      });
+  }
 
   function loadAttributionCron() {
     if (!cronDetails || !cronDetails.open) return Promise.resolve();
@@ -2994,11 +3043,12 @@
           return escapeHtml(p.num + " " + p.unit);
         };
         const taskRows = Array.from(taskWrites, ([name, row]) =>
-          '<tr><th scope="row">' + escapeHtml(name) + '</th><td>' +
+          '<tr><th scope="row"><button type="button" class="disk-io-link-btn" data-cron-task="' + escapeHtml(name) +
+          '" aria-controls="writeAttributionTaskDetail">查看 ' + escapeHtml(name) + '</button></th><td>' +
           (row && row.ssd_sampled ? formatWrite(row.ssd_bytes) : "未确认") + '</td><td>' +
           (row ? formatWrite(row.bytes) : "未采到") + "</td></tr>").join("");
         const taskTable = '<h3>按任务统计的近 24 小时写入</h3>' +
-          (taskRows ? '<div class="table-wrap"><table><thead><tr><th scope="col">任务</th><th scope="col">所选 SSD（估算）</th>' +
+          (taskRows ? '<div class="table-wrap"><table class="data-table"><thead><tr><th scope="col">任务</th><th scope="col">所选 SSD（估算）</th>' +
             '<th scope="col">进程写入（所有盘）</th></tr></thead><tbody>' + taskRows + '</tbody></table></div>' :
             '<p class="empty-inline">等待任务记录或进程采样。</p>') +
           '<p class="mini muted">同名任务合计。SSD 列只统计能关联该盘的采样，已包含在所有盘一列中。短命任务、后台写回和无法验证的挂载可能留下缺口。</p>';
@@ -3016,7 +3066,23 @@
 
   if (cronDetails) {
     cronDetails.addEventListener("toggle", () => {
-      if (cronDetails.open) loadAttributionCron();
+      if (cronDetails.open) {
+        loadAttributionCron();
+        loadCronTaskDetail();
+      }
+    });
+    cronDetails.addEventListener("click", (event) => {
+      const button = event.target.closest("[data-cron-task]");
+      if (!button) return;
+      const panel = document.getElementById("writeAttributionTaskDetail");
+      const selected = button.getAttribute("data-cron-task");
+      if (selected !== selectedCronTask) {
+        selectedCronTask = selected;
+        panel.hidden = false;
+        panel.textContent = "正在读取 " + selectedCronTask + " 的进程与文件…";
+        loadCronTaskDetail();
+      }
+      panel.scrollIntoView({ block: "nearest" });
     });
   }
 
@@ -3565,6 +3631,7 @@
       loadWriters();
       loadWriteAttribution();
       if (now - lastCronFetch >= 5000) loadAttributionCron();
+      if (now - lastCronTaskFetch >= 5000) loadCronTaskDetail();
       if (now - state.lastFetch.health >= Math.max(15000, state.refreshMs * 3)) loadHealth();
       if (now - state.lastFetch.history >= 60000) loadDeviceHistoryAndStats();
     }, state.refreshMs);

@@ -278,6 +278,7 @@ func (s *Server) Run() error {
 	mux.HandleFunc("/api/writers", s.handleWriters)
 	mux.HandleFunc("/api/write-attribution", s.handleWriteAttribution)
 	mux.HandleFunc("/api/write-attribution/cron", s.handleAttributionCron)
+	mux.HandleFunc("/api/write-attribution/cron/task", s.handleAttributionCronTask)
 	mux.HandleFunc("/api/report", s.handleReport)
 	mux.Handle("/", s.staticHandler(http.FileServer(http.FS(s.cfg.WebFS))))
 

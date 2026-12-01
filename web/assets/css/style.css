@@ -1902,6 +1902,12 @@ dialog.report-dialog::backdrop {
 .attribution-cron summary { cursor: pointer; font-weight: 650; }
 .attribution-cron h3 { font-size: 0.9rem; }
 .attribution-cron .table-wrap { max-height: 280px; overflow: auto; }
+.attribution-cron .data-table thead th { position: sticky; top: 0; z-index: 1; }
+.attribution-task-detail { border-top: 1px solid var(--line); margin-top: 12px; padding-top: 12px; }
+.attribution-task-detail code { overflow-wrap: anywhere; white-space: normal; }
+.attribution-task-detail .writer-item + .writer-item { margin-top: 8px; }
+.attribution-task-files { margin: 4px 0 0; padding-left: 18px; }
+.attribution-task-files li { margin-bottom: 6px; }
 .writers-sub-bar {
   display: flex;
   align-items: center;

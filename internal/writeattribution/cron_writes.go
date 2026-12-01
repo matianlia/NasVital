@@ -31,6 +31,8 @@ type cronProcess struct {
 type cronIdentity struct {
 	start, name string
 	direct      bool
+	lastWrite   time.Time
+	writeBytes  uint64
 }
 
 type cronThread struct {
@@ -83,12 +85,7 @@ func (m *cronWriteMeter) sample(proc, disk string, now time.Time) {
 		m.at = time.Time{}
 		m.deviceID = diskIdentity
 	}
-	var ids map[string]bool
-	if readText(filepath.Join(disk, "queue", "rotational")) == "0" {
-		if _, err := os.Stat(filepath.Join(disk, "device")); err == nil {
-			ids = partitionDeviceIDs(disk, diskID)
-		}
-	}
+	ids := physicalDiskIDs(disk, diskID)
 	processes := readCronProcesses(proc, m.groups)
 	identities := make(map[string]cronIdentity, len(processes))
 	threads := make(map[string]cronThread)
@@ -124,10 +121,17 @@ func (m *cronWriteMeter) sample(proc, disk string, now time.Time) {
 			delta += net
 			measured = measured || observed
 		}
+		old := m.processes[pid]
 		identity := cronIdentity{name: name, start: p.start}
+		if old.start == p.start && old.name == name {
+			identity.lastWrite, identity.writeBytes = old.lastWrite, old.writeBytes
+		}
+		if delta > 0 {
+			identity.lastWrite, identity.writeBytes = now, delta
+		}
 		// Descriptor evidence is only sampled for writers and previously
 		// verified processes. This preserves an idle process's verification.
-		if old := m.processes[pid]; len(ids) > 0 && (delta > 0 || old.direct || old.start != p.start) {
+		if len(ids) > 0 && (delta > 0 || old.direct || old.start != p.start) {
 			_, identity.direct = inspectFiles(dir, ids, nil)
 		}
 		if startTime(readText(filepath.Join(dir, "stat"))) != p.start {
@@ -141,7 +145,6 @@ func (m *cronWriteMeter) sample(proc, disk string, now time.Time) {
 			row := rows[name]
 			row.Name = name
 			row.Bytes += delta
-			old := m.processes[pid]
 			if old.start == p.start && old.name == name && old.direct && identity.direct {
 				row.SSDBytes += delta
 				row.SSDSampled = true
@@ -149,7 +152,10 @@ func (m *cronWriteMeter) sample(proc, disk string, now time.Time) {
 			rows[name] = row
 		}
 	}
-	m.processes, m.threads, m.at = identities, threads, now
+	m.mu.Lock()
+	m.processes = identities
+	m.mu.Unlock()
+	m.threads, m.at = threads, now
 	m.bootTick = readBootTick(filepath.Join(proc, "uptime"), m.clockHz)
 	m.record(now, rows)
 }

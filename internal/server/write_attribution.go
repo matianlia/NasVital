@@ -58,6 +58,25 @@ func (s *Server) handleAttributionCron(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
+func (s *Server) handleAttributionCronTask(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", http.MethodGet)
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if s.attribution == nil || !s.settings.Get().EnableProcessIO {
+		http.NotFound(w, r)
+		return
+	}
+	s.lastCronHit.Store(time.Now().Unix())
+	detail, ok := s.attribution.CronTaskDetails(r.URL.Query().Get("task"))
+	if !ok {
+		http.Error(w, "invalid task name", http.StatusBadRequest)
+		return
+	}
+	writeJSON(w, http.StatusOK, detail)
+}
+
 func (s *Server) cronWriteLoop() {
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
