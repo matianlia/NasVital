@@ -274,8 +274,16 @@ func validCronTiming(fields []string) bool {
 
 func taskName(fields []string) string {
 	for i, field := range fields {
+		if strings.Contains(field, "=") {
+			// A quoted or escaped assignment can span several whitespace
+			// fields. Skip the record rather than exposing part of its value.
+			if strings.ContainsAny(field, "'\"\\") {
+				return ""
+			}
+			continue
+		}
 		field = strings.Trim(field, "'\"")
-		if strings.Contains(field, "=") || field == "exec" {
+		if field == "exec" {
 			continue
 		}
 		name := path.Base(field)

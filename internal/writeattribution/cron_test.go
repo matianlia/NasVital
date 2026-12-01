@@ -15,6 +15,7 @@ func TestCronInspectorReadsHostTasksWithoutRawArguments(t *testing.T) {
 	put(t, root, "var/spool/cron/crontabs/root", "0 2 * * * /usr/bin/report private-value\n")
 	put(t, root, "var/log/syslog", "Dec  1 12:31:00 host cron[21]: (root) CMD (/bin/sh /opt/tasks/housekeeping.sh --secret private-value)\n"+
 		"2026-12-01T12:32:00+08:00 host crond[30]: USER root pid 33 cmd /usr/local/bin/sync-index --token private-value\n"+
+		"Dec  1 12:33:00 host cron[21]: (root) CMD (TOKEN='private private-tail' /usr/local/bin/private)\n"+
 		"Dec  1 12:33:00 host unrelated[22]: (root) CMD (/not-cron)\n")
 	put(t, proc, "20/cgroup", "0::/system.slice/cron.service")
 	put(t, proc, "20/comm", "cron")
@@ -40,7 +41,7 @@ func TestCronInspectorReadsHostTasksWithoutRawArguments(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, excluded := range []string{"private-value", "private@example.test", "not-cron", "container-cron"} {
+	for _, excluded := range []string{"private-value", "private-tail", "private@example.test", "not-cron", "container-cron"} {
 		if strings.Contains(string(serialized), excluded) {
 			t.Fatalf("unexpected task data in response: %s", excluded)
 		}
