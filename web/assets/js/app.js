@@ -3130,6 +3130,21 @@
             '<div class="mini muted attribution-file">' + escapeHtml(f.path) + " · " +
             (f.verified_mount ? "设备挂载已验证" : "路径线索，物理盘未验证") + "</div>").join("") + "</li>").join("") ||
           '<li class="empty-inline">' + empty + "</li>";
+        const vmRows = (data.virtual_disks || []).map((v) => {
+          const source = v.source === "disk" ? "虚拟磁盘 " + escapeHtml(v.disk) : "QEMU 进程（所有盘）";
+          const placement = v.on_ssd ? "镜像挂载已确认在所选 SSD" : "物理盘位置未确认";
+          const stamp = String(v.last_at || "").slice(11, 19);
+          return '<li class="writer-item"><b>' + escapeHtml(v.name) + " · " + source + "</b>" +
+            '<div class="mini">' + escapeHtml(stamp) + " 结束的 " + duration(v.last_seconds) +
+            "内：虚拟机 " + amount(v.last_bytes) + " / 同期整块 SSD " + amount(v.last_ssd_bytes) +
+            '</div><div class="mini muted">近 24 小时已对照 ' + duration(v.seconds) +
+            "：虚拟机 " + amount(v.bytes) + " / 同期整块 SSD " + amount(v.ssd_bytes) +
+            " · " + placement + "</div></li>";
+        }).join("");
+        const vmPanel = '<section><h3>虚拟机写入对照</h3><p class="mini muted">' +
+          escapeHtml(data.vm_note || "等待读取虚拟机计数。") + '</p><ul class="writers-list">' +
+          (vmRows || '<li class="empty-inline">尚无两次可对照的虚拟机采样。</li>') +
+          '</ul><p class="mini muted">每行独立对照同一时段。虚拟磁盘、进程与整盘是不同层的计数。缓存和文件系统会影响数值，不能直接相加或相减。</p></section>';
         const html = '<div class="attribution-metrics">' +
           metric("设备实际写入", data.device_bytes) + metric("cgroup 已归因", data.attributed_bytes) +
           metric("未归因（含内核 / 文件系统）", data.unattributed_bytes) + metric("cgroup 超出设备计数", data.excess_bytes) +
@@ -3138,7 +3153,7 @@
           rows(data.group_writers, "所选设备尚无可归因的 cgroup 写入。") + '</ul><p class="mini muted">其余已归因 ' +
           amount(data.other_attributed_bytes) + '</p></section><section><h3>进程估算与近期活跃文件</h3><ul class="writers-list">' +
           rows(data.process_writers, "暂无符合条件的进程或活跃文件。") +
-          '</ul><p class="mini muted">进程字节为估算，可能与容器重复，因此独立展示。文件路径表示最近仍以可写方式打开。</p></section></div>';
+          '</ul><p class="mini muted">进程字节为估算，可能与容器重复，因此独立展示。文件路径表示最近仍以可写方式打开。</p></section></div>' + vmPanel;
         if (body.innerHTML !== html) body.innerHTML = html;
       })
       .catch(() => {

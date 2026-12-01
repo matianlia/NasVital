@@ -29,6 +29,9 @@ type Writer struct {
 }
 
 type Snapshot struct {
+	VirtualDisks []VMDisk `json:"virtual_disks,omitempty"`
+	VMNote string `json:"vm_note,omitempty"`
+	VMAt time.Time `json:"vm_at"`
 	Device               string    `json:"device,omitempty"`
 	GeneratedAt          time.Time `json:"generated_at"`
 	Available            bool      `json:"available"`
@@ -75,6 +78,7 @@ type Monitor struct {
 	at         time.Time
 	note       string
 	cronWrites cronWriteMeter
+	vm vmMeter
 }
 
 func New(procRoot, sysRoot, device, hintDir string) (*Monitor, error) {
@@ -117,6 +121,12 @@ func (m *Monitor) Sample(includeProcesses bool) {
 	// Use PID 1's root within the host PID namespace so a container's private
 	// cgroup mount does not hide sibling containers. No Docker socket is needed.
 	groupsRoot := filepath.Join(proc, "1", "root", "sys", "fs", "cgroup")
+	if includeProcesses && (m.vm.device != current.id || now.Sub(m.vm.at) >= time.Minute) {
+		rows, note := vmCounters(proc, partitionDeviceIDs(disk, stat.DeviceID))
+		m.mu.Lock()
+		m.vm.record(now, current.id, current.sectors, rows, note)
+		m.mu.Unlock()
+	}
 	current.groups, current.groupsOK = readGroups(groupsRoot, stat.DeviceID)
 	var processes []candidate
 	if includeProcesses {
@@ -328,6 +338,12 @@ func (m *Monitor) snapshot(now time.Time, includeProcesses bool) Snapshot {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	out := Snapshot{Device: m.device, GeneratedAt: m.at, Note: m.note}
+	if includeProcesses {
+		out.VMAt, out.VMNote = m.vm.at, m.vm.note
+		out.VirtualDisks = m.vm.snapshot(now)
+	} else {
+		out.VMNote = "进程采集已关闭。"
+	}
 	groups, processes := make(map[string]Writer), make(map[string]Writer)
 	var deviceTime, cgroupTime, processTime time.Duration
 	for _, item := range m.history {
