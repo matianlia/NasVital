@@ -72,6 +72,32 @@ func TestResetAndSamplingGap(t *testing.T) {
 	}
 }
 
+func TestFastSamplesKeepCoverageAndBothReconciliationGaps(t *testing.T) {
+	now := time.Now().Truncate(time.Minute)
+	info, err := os.Stat(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := &Monitor{device: "nvme0n1"}
+	for i, v := range []struct{ sectors, group uint64 }{
+		{100, 10_000}, {110, 13_072}, {112, 15_120},
+	} {
+		m.record(sample{
+			at: now.Add(time.Duration(i) * 5 * time.Second), id: "259:0:1",
+			sectors: v.sectors, groupsOK: true,
+			groups: map[string]groupCounter{"/cron": {label: "cron.service", bytes: v.group, file: info}},
+		}, nil, "")
+	}
+	got := m.snapshot(now.Add(10*time.Second), false)
+	if len(m.history) != 1 || got.DeviceSeconds != 10 || got.DeviceBytes != 6144 ||
+		got.AttributedBytes != 5120 || got.UnattributedBytes != 2048 || got.ExcessBytes != 1024 {
+		t.Fatalf("incorrect live sampling totals: %+v", got)
+	}
+	if len(got.GroupWriters) != 1 || got.GroupWriters[0].Bytes != 5120 {
+		t.Fatalf("incomplete per-service totals: %+v", got.GroupWriters)
+	}
+}
+
 func TestCollectOnePhysicalDisk(t *testing.T) {
 	root := t.TempDir()
 	proc, sys := filepath.Join(root, "proc"), filepath.Join(root, "sys")

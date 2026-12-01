@@ -58,6 +58,7 @@ type sample struct {
 type interval struct {
 	from, to            time.Time
 	device, attributed  uint64
+	gap, excess         uint64
 	cgroupOK, processOK bool
 	groups, processes   map[string]Writer
 }
@@ -117,12 +118,7 @@ func (m *Monitor) Sample(includeProcesses bool) {
 		at: now, id: stat.DeviceID + ":" + readText(filepath.Join(disk, "diskseq")),
 		sectors: stat.SectorsWritten,
 	}
-	proc := m.procRoot
-	if proc == "" {
-		proc = "/proc"
-	} else if _, err := os.Stat(filepath.Join(proc, "1")); err != nil && proc == "/host/proc" {
-		proc = "/proc"
-	}
+	proc := attributionProcRoot(m.procRoot)
 	// Use PID 1's root within the host PID namespace so a container's private
 	// cgroup mount does not hide sibling containers. No Docker socket is needed.
 	groupsRoot := filepath.Join(proc, "1", "root", "sys", "fs", "cgroup")
@@ -232,7 +228,40 @@ func (m *Monitor) record(current sample, processes []candidate, note string) {
 			}
 		}
 	}
+	if item.device >= item.attributed {
+		item.gap = item.device - item.attributed
+	} else {
+		item.excess = item.attributed - item.device
+	}
+	if n := len(m.history); n > 0 {
+		last := &m.history[n-1]
+		// Coalesce foreground samples into minute buckets without cancelling
+		// positive and negative discrepancies measured in separate samples.
+		if last.to.Equal(item.from) && last.from.Truncate(time.Minute).Equal(item.from.Truncate(time.Minute)) &&
+			last.cgroupOK == item.cgroupOK && last.processOK == item.processOK {
+			last.to = item.to
+			last.device += item.device
+			last.attributed += item.attributed
+			last.gap += item.gap
+			last.excess += item.excess
+			accumulate(last.groups, item.groups)
+			last.groups = limited(last.groups)
+			accumulate(last.processes, item.processes)
+			last.processes = limited(last.processes)
+			return
+		}
+	}
 	m.history = append(m.history, item)
+}
+
+func attributionProcRoot(procRoot string) string {
+	if procRoot == "" {
+		return "/proc"
+	}
+	if _, err := os.Stat(filepath.Join(procRoot, "1")); err != nil && procRoot == "/host/proc" {
+		return "/proc"
+	}
+	return procRoot
 }
 
 func limited(rows map[string]Writer) map[string]Writer {
@@ -286,11 +315,8 @@ func (m *Monitor) snapshot(now time.Time, includeProcesses bool) Snapshot {
 		deviceTime += duration
 		out.DeviceBytes += item.device
 		out.AttributedBytes += item.attributed
-		if item.device >= item.attributed {
-			out.UnattributedBytes += item.device - item.attributed
-		} else {
-			out.ExcessBytes += item.attributed - item.device
-		}
+		out.UnattributedBytes += item.gap
+		out.ExcessBytes += item.excess
 		if item.cgroupOK {
 			cgroupTime += duration
 		}

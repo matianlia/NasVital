@@ -64,8 +64,10 @@ type Server struct {
 	ioSeries  map[string][]ioPoint  // 设备名 -> 最近若干个采样点（用于画速率/IOPS 折线图）
 	ioCum     map[string][]cumPoint // 设备名 -> 最近 24 小时的累计写入字节数快照（用于算 24h 总写入量/DWPD）
 
-	iotopSampler *iotop.Sampler
-	attribution  *writeattribution.Monitor
+	iotopSampler       *iotop.Sampler
+	attribution        *writeattribution.Monitor
+	cronInspector      writeattribution.CronInspector
+	lastAttributionHit atomic.Int64
 
 	sysSampler  *health.Sampler
 	sysMu       sync.RWMutex
@@ -273,6 +275,7 @@ func (s *Server) Run() error {
 	mux.HandleFunc("/api/daily-io", s.handleDailyIO)
 	mux.HandleFunc("/api/writers", s.handleWriters)
 	mux.HandleFunc("/api/write-attribution", s.handleWriteAttribution)
+	mux.HandleFunc("/api/write-attribution/cron", s.handleAttributionCron)
 	mux.HandleFunc("/api/report", s.handleReport)
 	mux.Handle("/", s.staticHandler(http.FileServer(http.FS(s.cfg.WebFS))))
 

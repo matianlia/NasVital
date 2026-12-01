@@ -1898,6 +1898,8 @@ dialog.report-dialog::backdrop {
 .attribution-rankings .writer-top { overflow-wrap: anywhere; }
 .attribution-rankings .writer-top span { white-space: nowrap; }
 .attribution-file { overflow-wrap: anywhere; }
+.attribution-cron { margin-top: 12px; border-top: 1px solid var(--line); padding-top: 12px; }
+.attribution-cron summary { cursor: pointer; font-weight: 650; }
 .writers-sub-bar {
   display: flex;
   align-items: center;
