@@ -14,29 +14,50 @@ import (
 	"strings"
 )
 
-// Device 是一块被扫描到的 eMMC/MMC 块设备及其健康信息。
+// Device 是一块被扫描到的系统盘（原生 eMMC、BayHub 等 PCIe-NVMe 桥接 eMMC，或无 eMMC 时的 NVMe/SATA 系统盘）及其健康信息。
 type Device struct {
-	Name string `json:"name"` // 如 mmcblk0
-	Path string `json:"path"` // /sys/block/mmcblk0
+	Name string `json:"name"` // 如 mmcblk0 或 nvme0n1
+	Path string `json:"path"` // /sys/block/mmcblk0 或 /dev/nvme0n1
 
-	Model        string `json:"model,omitempty"`
-	Serial       string `json:"serial,omitempty"`
-	OEMID        string `json:"oemid,omitempty"`
+	// Kind 区分系统盘形态：
+	//   "emmc"             原生 Linux mmcblk* 板载 eMMC（JEDEC 寄存器）
+	//   "emmc_nvme_bridge" 经 BayHub / O2Micro 等 PCIe-NVMe 桥接暴露为 NVMe 的板载 eMMC（如极空间 Z423）
+	//   "nvme_sys"         通用 NVMe SSD 系统盘（如飞牛/群晖/Linux 装在 NVMe 上）
+	//   "sata_sys"         通用 SATA SSD / HDD 系统盘
+	Kind          string `json:"kind,omitempty"`
+	Role          string `json:"role,omitempty"`           // 如 "主系统盘" / "双系统备盘" / "系统盘"
+	TransportNote string `json:"transport_note,omitempty"` // 如 "BayHub PCIe-NVMe 桥接 eMMC"
+
+	Model            string `json:"model,omitempty"`
+	Serial           string `json:"serial,omitempty"`
+	OEMID            string `json:"oemid,omitempty"`
 	ManufacturerID   string `json:"manufacturer_id,omitempty"`
 	ManufacturerName string `json:"manufacturer_name,omitempty"`
 	ManufactureDate  string `json:"manufacture_date,omitempty"` // MM/YYYY
-	SizeBytes    int64  `json:"size_bytes,omitempty"`
+	SizeBytes        int64  `json:"size_bytes,omitempty"`
 
 	// 原始寄存器文本，便于懂行的用户核对/截图反馈。
-	RawLifeTime  string `json:"raw_life_time,omitempty"`  // 如 "0x0b 0x0b"
-	RawPreEOL    string `json:"raw_pre_eol_info,omitempty"` // 如 "0x01"
+	RawLifeTime string `json:"raw_life_time,omitempty"`    // 如 "0x0b 0x0b"
+	RawPreEOL   string `json:"raw_pre_eol_info,omitempty"` // 如 "0x01"
 
 	// 解析出的数值（-1 表示缺失/不支持该字段）。
 	LifeTimeTypA int `json:"life_time_typ_a"` // SLC 缓存区域磨损档位，0~10，11 表示超出预估
 	LifeTimeTypB int `json:"life_time_typ_b"` // MLC 主存储区域磨损档位
 	PreEOLInfo   int `json:"pre_eol_info"`    // 0 未定义 / 1 正常 / 2 警告 / 3 紧急
 
-	// Interpret() 填充的解读结果。
+	// 桥接 eMMC（如 Z423 BayHub）或 NVMe/SATA 系统盘专属 SMART 精细健康指标。
+	AvailableSpare    *int     `json:"available_spare,omitempty"`
+	TotalWrittenBytes int64    `json:"total_written_bytes,omitempty"`
+	PowerOnHours      int64    `json:"power_on_hours,omitempty"`
+	TempC             float64  `json:"temp_c,omitempty"`
+	CriticalWarning   int64    `json:"critical_warning,omitempty"`
+	MediaErrors       int64    `json:"media_errors,omitempty"`
+	UnsafeShutdowns   int64    `json:"unsafe_shutdowns,omitempty"`
+	EstRemainDays     *float64 `json:"est_remain_days,omitempty"`
+	EstTotalTBW       *float64 `json:"est_total_tbw,omitempty"`
+	SMARTAvailable    bool     `json:"smart_available,omitempty"`
+
+	// Interpret() 或系统盘桥接转换填充的解读结果。
 	Health Health `json:"health"`
 
 	Warnings []string `json:"warnings,omitempty"`
@@ -100,7 +121,7 @@ func ScanDevices(sysRoot string) ([]Device, error) {
 			// 没有 device/ 子目录的块设备不是我们关心的 eMMC 真实设备，跳过。
 			continue
 		}
-		d := Device{Name: name, Path: devPath, LifeTimeTypA: -1, LifeTimeTypB: -1, PreEOLInfo: -1}
+		d := Device{Name: name, Path: devPath, Kind: "emmc", LifeTimeTypA: -1, LifeTimeTypB: -1, PreEOLInfo: -1}
 		d.fillAttrs(devPath, devSysPath)
 		d.Health = interpret(&d)
 		devices = append(devices, d)
@@ -257,7 +278,7 @@ func interpret(d *Device) Health {
 // 仅在显式开启演示模式（EMMCGUARD_DEMO=1）时使用，方便没有 eMMC 的机器（比如开发者的电脑）也能看到完整界面效果。
 func DemoDevices() []Device {
 	d1 := Device{
-		Name: "mmcblk0（演示数据）", Model: "DEMO-EMMC-32G", Serial: "DEMOSERIAL001",
+		Name: "mmcblk0（演示数据）", Kind: "emmc", Model: "DEMO-EMMC-32G", Serial: "DEMOSERIAL001",
 		ManufacturerID: "0x11", ManufacturerName: "演示厂商", ManufactureDate: "01/2024",
 		SizeBytes: 32 * 1e9, LifeTimeTypA: 3, LifeTimeTypB: 4, PreEOLInfo: 1,
 		RawLifeTime: "0x03 0x04", RawPreEOL: "0x01",
@@ -265,7 +286,7 @@ func DemoDevices() []Device {
 	d1.Health = interpret(&d1)
 
 	d2 := Device{
-		Name: "mmcblk1（演示数据）", Model: "DEMO-EMMC-16G-OLD", Serial: "DEMOSERIAL002",
+		Name: "mmcblk1（演示数据）", Kind: "emmc", Model: "DEMO-EMMC-16G-OLD", Serial: "DEMOSERIAL002",
 		ManufacturerID: "0x13", ManufacturerName: "演示厂商", ManufactureDate: "06/2022",
 		SizeBytes: 16 * 1e9, LifeTimeTypA: 9, LifeTimeTypB: 11, PreEOLInfo: 2,
 		RawLifeTime: "0x09 0x0b", RawPreEOL: "0x02",

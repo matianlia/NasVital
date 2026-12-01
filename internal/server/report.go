@@ -3,6 +3,7 @@ package server
 import (
 	"net/http"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -53,17 +54,29 @@ type SanitizedReport struct {
 }
 
 type ReportEMMC struct {
-	Name          string `json:"name"`
-	Model         string `json:"model"`
-	SizeBytes     int64  `json:"size_bytes"`
-	Level         string `json:"level"`
-	Headline      string `json:"headline"`
-	UsedPercent   int    `json:"used_percent"`
-	LifeTimeTypA  int    `json:"life_time_typ_a"`
-	LifeTimeTypB  int    `json:"life_time_typ_b"`
-	PreEOLInfo    int    `json:"pre_eol_info"`
-	HotPartition  string `json:"hot_partition,omitempty"`
-	HotMountPoint string `json:"hot_mount_point,omitempty"`
+	Name              string   `json:"name"`
+	Kind              string   `json:"kind,omitempty"`
+	Role              string   `json:"role,omitempty"`
+	TransportNote     string   `json:"transport_note,omitempty"`
+	Model             string   `json:"model"`
+	SizeBytes         int64    `json:"size_bytes"`
+	Level             string   `json:"level"`
+	Headline          string   `json:"headline"`
+	UsedPercent       int      `json:"used_percent"`
+	LifeTimeTypA      int      `json:"life_time_typ_a"`
+	LifeTimeTypB      int      `json:"life_time_typ_b"`
+	PreEOLInfo        int      `json:"pre_eol_info"`
+	AvailableSpare    *int     `json:"available_spare,omitempty"`
+	TotalWrittenBytes int64    `json:"total_written_bytes,omitempty"`
+	PowerOnHours      int64    `json:"power_on_hours,omitempty"`
+	TempC             float64  `json:"temp_c,omitempty"`
+	CriticalWarning   int64    `json:"critical_warning,omitempty"`
+	MediaErrors       int64    `json:"media_errors,omitempty"`
+	EstRemainDays     *float64 `json:"est_remain_days,omitempty"`
+	EstTotalTBW       *float64 `json:"est_total_tbw,omitempty"`
+	SMARTAvailable    bool     `json:"smart_available,omitempty"`
+	HotPartition      string   `json:"hot_partition,omitempty"`
+	HotMountPoint     string   `json:"hot_mount_point,omitempty"`
 }
 
 type ReportWriter struct {
@@ -109,6 +122,9 @@ type ReportDisk struct {
 	EstRemainDays         *float64 `json:"est_remain_days,omitempty"`
 	EstTotalTBW           *float64 `json:"est_total_tbw,omitempty"`
 	LifespanSummary       string   `json:"lifespan_summary,omitempty"`
+	IsSystemDisk          bool     `json:"is_system_disk,omitempty"`
+	IsBridgedEMMC         bool     `json:"is_bridged_emmc,omitempty"`
+	SystemRole            string   `json:"system_role,omitempty"`
 	Available             bool     `json:"available"`
 }
 
@@ -169,21 +185,39 @@ func (s *Server) handleReport(w http.ResponseWriter, r *http.Request) {
 	}
 
 	repEMMC := make([]ReportEMMC, 0, len(emmcDevs))
+	emmcShortSet := make(map[string]bool, len(emmcDevs))
+	primaryKind := "emmc"
 	for _, d := range emmcDevs {
+		emmcShortSet[d.Name] = true
+		if d.Name == targetDev && d.Kind != "" {
+			primaryKind = d.Kind
+		}
 		model := sanitizeText(d.Model)
 		if maskModel && model != "" {
 			model = maskModelTail(model)
 		}
 		repEMMC = append(repEMMC, ReportEMMC{
-			Name:         sanitizeText(d.Name),
-			Model:        model,
-			SizeBytes:    d.SizeBytes,
-			Level:        d.Health.Level,
-			Headline:     d.Health.Headline,
-			UsedPercent:  d.Health.UsedPercent,
-			LifeTimeTypA: d.LifeTimeTypA,
-			LifeTimeTypB: d.LifeTimeTypB,
-			PreEOLInfo:   d.PreEOLInfo,
+			Name:              sanitizeText(d.Name),
+			Kind:              d.Kind,
+			Role:              d.Role,
+			TransportNote:     d.TransportNote,
+			Model:             model,
+			SizeBytes:         d.SizeBytes,
+			Level:             d.Health.Level,
+			Headline:          d.Health.Headline,
+			UsedPercent:       d.Health.UsedPercent,
+			LifeTimeTypA:      d.LifeTimeTypA,
+			LifeTimeTypB:      d.LifeTimeTypB,
+			PreEOLInfo:        d.PreEOLInfo,
+			AvailableSpare:    d.AvailableSpare,
+			TotalWrittenBytes: d.TotalWrittenBytes,
+			PowerOnHours:      d.PowerOnHours,
+			TempC:             d.TempC,
+			CriticalWarning:   d.CriticalWarning,
+			MediaErrors:       d.MediaErrors,
+			EstRemainDays:     d.EstRemainDays,
+			EstTotalTBW:       d.EstTotalTBW,
+			SMARTAvailable:    d.SMARTAvailable,
 		})
 	}
 
@@ -251,7 +285,8 @@ func (s *Server) handleReport(w http.ResponseWriter, r *http.Request) {
 		if maskModel && model != "" {
 			model = maskModelTail(model)
 		}
-		if d.Available {
+		short := filepath.Base(d.Device)
+		if d.Available && !emmcShortSet[short] {
 			if rank[d.HealthLevel] > rank[overall] {
 				overall = d.HealthLevel
 			}
@@ -284,22 +319,29 @@ func (s *Server) handleReport(w http.ResponseWriter, r *http.Request) {
 			EstRemainDays:         d.EstRemainDays,
 			EstTotalTBW:           d.EstTotalTBW,
 			LifespanSummary:       d.LifespanSummary,
+			IsSystemDisk:          d.IsSystemDisk,
+			IsBridgedEMMC:         d.IsBridgedEMMC,
+			SystemRole:            d.SystemRole,
 			Available:             d.Available,
 		})
 	}
 
+	sysLabel := "eMMC 系统盘"
+	if primaryKind == "nvme_sys" || primaryKind == "sata_sys" {
+		sysLabel = "系统盘"
+	}
 	overallReason := "全机核心指标正常"
 	switch {
 	case emmcCrit > 0 && diskCrit > 0:
 		overallReason = "系统盘与物理盘存在高危项"
 	case emmcCrit > 0:
-		overallReason = "eMMC 系统盘寿命超限"
+		overallReason = sysLabel + "寿命超限或异常"
 	case diskCrit > 0:
 		overallReason = "物理硬盘存在高危项"
 	case emmcWarn > 0 && diskWarn > 0:
 		overallReason = "系统盘与物理盘存在关注项"
 	case emmcWarn > 0:
-		overallReason = "eMMC 系统盘需要关注"
+		overallReason = sysLabel + "需要关注"
 	case diskWarn > 0:
 		overallReason = "物理硬盘存在预警项"
 	case overall == "unknown":

@@ -20,6 +20,7 @@ type Sample struct {
 	LifeTimeTypA int       `json:"life_time_typ_a"`
 	LifeTimeTypB int       `json:"life_time_typ_b"`
 	PreEOLInfo   int       `json:"pre_eol_info"`
+	UsedPercent  *int      `json:"used_percent,omitempty"`
 	Level        string    `json:"level"`
 }
 
@@ -98,8 +99,10 @@ func (h *History) Append(s Sample) error {
 	last, ok := h.lastRecord(s.Device)
 	if ok {
 		sameLevel := last.Level == s.Level
+		sameUsed := (last.UsedPercent == nil && s.UsedPercent == nil) ||
+			(last.UsedPercent != nil && s.UsedPercent != nil && *last.UsedPercent == *s.UsedPercent)
 		tooSoon := s.Time.Sub(last.Time) < h.minGap
-		if sameLevel && tooSoon {
+		if sameLevel && sameUsed && tooSoon {
 			return nil
 		}
 	}
@@ -201,6 +204,7 @@ type DailyStat struct {
 	Date         string `json:"date"`
 	Level        string `json:"level,omitempty"`
 	LifeTimeTypA int    `json:"life_time_typ_a"`
+	UsedPercent  *int   `json:"used_percent,omitempty"`
 }
 
 // MonthlyStat 是按月聚合后的一条记录，用于前端渲染近 12 个月的寿命档位趋势。
@@ -208,6 +212,7 @@ type MonthlyStat struct {
 	Month        string `json:"month"`
 	Level        string `json:"level,omitempty"`
 	LifeTimeTypA int    `json:"life_time_typ_a"`
+	UsedPercent  *int   `json:"used_percent,omitempty"`
 }
 
 func levelRank(l string) int {
@@ -240,6 +245,7 @@ func (h *History) DailyStats(device string, days int) []DailyStat {
 	cutoff := time.Now().AddDate(0, 0, -days)
 	worstByDate := map[string]string{}
 	typByDate := map[string]int{}
+	usedByDate := map[string]int{}
 	for _, s := range h.cache[device] {
 		if s.Time.Before(cutoff) {
 			continue
@@ -249,6 +255,11 @@ func (h *History) DailyStats(device string, days int) []DailyStat {
 			worstByDate[d] = s.Level
 		}
 		typByDate[d] = maxInt(s.LifeTimeTypA, s.LifeTimeTypB)
+		if s.UsedPercent != nil {
+			if cur, ok := usedByDate[d]; !ok || *s.UsedPercent > cur {
+				usedByDate[d] = *s.UsedPercent
+			}
+		}
 	}
 
 	out := make([]DailyStat, 0, days)
@@ -258,6 +269,10 @@ func (h *History) DailyStats(device string, days int) []DailyStat {
 		if lvl, ok := worstByDate[d]; ok {
 			ds.Level = lvl
 			ds.LifeTimeTypA = typByDate[d]
+			if u, hasU := usedByDate[d]; hasU {
+				v := u
+				ds.UsedPercent = &v
+			}
 		}
 		out = append(out, ds)
 	}
@@ -275,6 +290,7 @@ func (h *History) MonthlyStats(device string, months int) []MonthlyStat {
 	cutoff := firstOfMonth.AddDate(0, -(months - 1), 0)
 	worstByMonth := map[string]string{}
 	typByMonth := map[string]int{}
+	usedByMonth := map[string]int{}
 	for _, s := range h.cache[device] {
 		if s.Time.Before(cutoff) {
 			continue
@@ -284,6 +300,11 @@ func (h *History) MonthlyStats(device string, months int) []MonthlyStat {
 			worstByMonth[m] = s.Level
 		}
 		typByMonth[m] = maxInt(s.LifeTimeTypA, s.LifeTimeTypB)
+		if s.UsedPercent != nil {
+			if cur, ok := usedByMonth[m]; !ok || *s.UsedPercent > cur {
+				usedByMonth[m] = *s.UsedPercent
+			}
+		}
 	}
 
 	out := make([]MonthlyStat, 0, months)
@@ -293,6 +314,10 @@ func (h *History) MonthlyStats(device string, months int) []MonthlyStat {
 		if lvl, ok := worstByMonth[m]; ok {
 			ms.Level = lvl
 			ms.LifeTimeTypA = typByMonth[m]
+			if u, hasU := usedByMonth[m]; hasU {
+				v := u
+				ms.UsedPercent = &v
+			}
 		}
 		out = append(out, ms)
 	}

@@ -310,7 +310,23 @@ func (s *Server) scanOnce() {
 	if s.cfg.Demo {
 		devices = emmc.DemoDevices()
 	} else {
-		devices, err = emmc.ScanDevices(s.cfg.SysRoot)
+		var nativeDevices []emmc.Device
+		nativeDevices, err = emmc.ScanDevices(s.cfg.SysRoot)
+		if err == nil {
+			s.sysMu.RLock()
+			sysDisks := make([]health.DiskSMART, len(s.sysLast.Disks))
+			copy(sysDisks, s.sysLast.Disks)
+			s.sysMu.RUnlock()
+
+			allMounts := iotop.ResolveAllMounts(s.cfg.ProcRoot)
+			var roles map[string]sysDiskRole
+			devices, roles = classifyAndBuildSystemDevices(nativeDevices, sysDisks, allMounts)
+			if len(roles) > 0 {
+				s.sysMu.Lock()
+				applyRolesToDisks(s.sysLast.Disks, roles)
+				s.sysMu.Unlock()
+			}
+		}
 	}
 	now := time.Now()
 
@@ -337,8 +353,27 @@ func (s *Server) scanOnce() {
 			PreEOLInfo:   d.PreEOLInfo,
 			Level:        d.Health.Level,
 		}
+		if d.Health.UsedPercent >= 0 {
+			u := d.Health.UsedPercent
+			samp.UsedPercent = &u
+		}
 		if err := s.hist.Append(samp); err != nil {
 			log.Printf("记录设备 %s 历史失败：%v", d.Name, err)
+		}
+	}
+}
+
+func applyRolesToDisks(disks []health.DiskSMART, roles map[string]sysDiskRole) {
+	for i := range disks {
+		short := filepath.Base(strings.TrimSpace(disks[i].Device))
+		if r, ok := roles[short]; ok {
+			disks[i].IsSystemDisk = r.IsSystemDisk
+			disks[i].IsBridgedEMMC = r.IsBridgedEMMC
+			disks[i].SystemRole = r.RoleLabel
+		} else {
+			disks[i].IsSystemDisk = false
+			disks[i].IsBridgedEMMC = false
+			disks[i].SystemRole = ""
 		}
 	}
 }
@@ -539,6 +574,7 @@ type recentEvent struct {
 	LifeTimeTypA int       `json:"life_time_typ_a,omitempty"`
 	LifeTimeTypB int       `json:"life_time_typ_b,omitempty"`
 	PreEOLInfo   int       `json:"pre_eol_info,omitempty"`
+	UsedPercent  *int      `json:"used_percent,omitempty"`
 }
 
 func (s *Server) handleEventsRecent(w http.ResponseWriter, r *http.Request) {
@@ -565,6 +601,7 @@ func (s *Server) handleEventsRecent(w http.ResponseWriter, r *http.Request) {
 			LifeTimeTypA: smp.LifeTimeTypA,
 			LifeTimeTypB: smp.LifeTimeTypB,
 			PreEOLInfo:   smp.PreEOLInfo,
+			UsedPercent:  smp.UsedPercent,
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"device": device, "events": events})
@@ -686,8 +723,20 @@ func (s *Server) sampleSystem(withSMART bool) {
 		}
 	}
 
+	// 同步标注物理盘中的系统盘 / BayHub 桥接 eMMC 徽章，避免每 2 秒采样覆盖掉角色字段
+	s.mu.RLock()
+	var nativeHint []emmc.Device
+	for _, d := range s.last {
+		if d.Kind == "" || d.Kind == "emmc" {
+			nativeHint = append(nativeHint, d)
+		}
+	}
+	s.mu.RUnlock()
+	allMounts := iotop.ResolveAllMounts(s.cfg.ProcRoot)
+	_, roles := classifyAndBuildSystemDevices(nativeHint, info.Disks, allMounts)
+	applyRolesToDisks(info.Disks, roles)
+
 	s.sysMu.Lock()
-	defer s.sysMu.Unlock()
 	s.sysLast = info
 	if withSMART {
 		s.lastSMARTAt = info.GeneratedAt
@@ -710,6 +759,17 @@ func (s *Server) sampleSystem(withSMART bool) {
 		// 原地前移覆盖，彻底杜绝 Go 切片底层数组头部滞留增长
 		copy(s.sysSeries, s.sysSeries[1:])
 		s.sysSeries[maxSysSeries-1] = pt
+	}
+	s.sysMu.Unlock()
+
+	// 若当前处于桥接 eMMC 或 NVMe/SATA 系统盘模式，SMART 刷新完成后立即同步顶部驾驶舱数据
+	if withSMART && !s.cfg.Demo {
+		s.mu.RLock()
+		shouldSyncTop := !s.lastAt.IsZero() && (len(s.last) == 0 || (len(s.last) > 0 && s.last[0].Kind != "" && s.last[0].Kind != "emmc"))
+		s.mu.RUnlock()
+		if shouldSyncTop {
+			s.scanOnce()
+		}
 	}
 }
 
@@ -1254,7 +1314,7 @@ func (s *Server) sampleDiskIO() {
 				isMainEMMC = true
 				break
 			}
-			if strings.HasPrefix(name, md+"p") {
+			if isPartitionOf(name, md) {
 				interested = true
 				break
 			}
@@ -1391,12 +1451,12 @@ func (s *Server) handleDiskIO(w http.ResponseWriter, r *http.Request) {
 	for _, main := range mainDevices {
 		parts := make([]string, 0)
 		for name := range s.ioSeries {
-			if strings.HasPrefix(name, main+"p") && !containsStr(parts, name) {
+			if isPartitionOf(name, main) && !containsStr(parts, name) {
 				parts = append(parts, name)
 			}
 		}
 		for name := range s.ioCum {
-			if strings.HasPrefix(name, main+"p") && !containsStr(parts, name) {
+			if isPartitionOf(name, main) && !containsStr(parts, name) {
 				parts = append(parts, name)
 			}
 		}

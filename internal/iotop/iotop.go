@@ -117,6 +117,65 @@ func ResolveMounts(procRoot string) map[string]string {
 	return nil
 }
 
+// ResolveAllMounts 读取宿主机 mountinfo，返回每个块设备对应的全部挂载点（用于精准反查 /、/boot/efi、/zspace 等系统盘分区）。
+func ResolveAllMounts(procRoot string) map[string][]string {
+	procRoot = resolveProcRoot(procRoot)
+	candidates := []string{
+		filepath.Join(procRoot, "1", "mountinfo"),
+		filepath.Join(procRoot, "self", "mountinfo"),
+	}
+	for _, p := range candidates {
+		f, err := os.Open(p)
+		if err != nil {
+			continue
+		}
+		m := ParseMountInfoAll(f)
+		f.Close()
+		if len(m) > 0 {
+			return m
+		}
+	}
+	return nil
+}
+
+// ParseMountInfoAll 解析 Linux mountinfo 内容，保留每个块设备名对应的全部去重挂载点。
+func ParseMountInfoAll(r interface{ Read([]byte) (int, error) }) map[string][]string {
+	out := make(map[string][]string)
+	seen := make(map[string]map[string]bool)
+
+	sc := bufio.NewScanner(r)
+	sc.Buffer(make([]byte, 0, 16*1024), 512*1024)
+	for sc.Scan() {
+		line := sc.Text()
+		sepIdx := strings.Index(line, " - ")
+		if sepIdx < 0 {
+			continue
+		}
+		left := strings.Fields(line[:sepIdx])
+		right := strings.Fields(line[sepIdx+3:])
+		if len(left) < 5 || len(right) < 2 {
+			continue
+		}
+		mountPoint := sanitizeMountLabel(unescapeMountPath(left[4]))
+		source := right[1]
+		if !strings.HasPrefix(source, "/dev/") {
+			continue
+		}
+		devName := filepath.Base(source)
+		if devName == "" || devName == "." || strings.HasPrefix(devName, "loop") {
+			continue
+		}
+		if seen[devName] == nil {
+			seen[devName] = make(map[string]bool)
+		}
+		if !seen[devName][mountPoint] {
+			seen[devName][mountPoint] = true
+			out[devName] = append(out[devName], mountPoint)
+		}
+	}
+	return out
+}
+
 func parseMountInfoFile(path string) map[string]string {
 	f, err := os.Open(path)
 	if err != nil {
@@ -170,12 +229,16 @@ func unescapeMountPath(s string) string {
 
 func mountScore(mp string) int {
 	switch {
-	case mp == "/var/log" || strings.HasPrefix(mp, "/var/log/"):
+	case mp == "/var/log" || strings.HasPrefix(mp, "/var/log/") || mp == "/zspace/applications/logs" || strings.HasPrefix(mp, "/zspace/applications/logs/"):
 		return 100
 	case mp == "/overlay" || strings.HasPrefix(mp, "/overlay"):
 		return 95
 	case mp == "/var/lib/docker" || strings.HasPrefix(mp, "/var/lib/docker"):
 		return 90
+	case mp == "/zspace":
+		return 88
+	case mp == "/boot/efi":
+		return 86
 	case mp == "/data" || mp == "/etc" || mp == "/var" || mp == "/boot":
 		return 85
 	case mp == "/":

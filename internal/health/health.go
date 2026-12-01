@@ -109,6 +109,7 @@ type DiskSMART struct {
 	AvailableSpare        *int     `json:"available_spare,omitempty"`
 	MediaErrors           int64    `json:"media_errors,omitempty"`
 	CriticalWarning       int64    `json:"critical_warning,omitempty"`
+	UnsafeShutdowns       int64    `json:"unsafe_shutdowns,omitempty"`
 	TotalWrittenBytes     int64    `json:"total_written_bytes,omitempty"`
 	DailyWriteAvgBytes    float64  `json:"daily_write_avg_bytes,omitempty"`
 	TrackedDays           int      `json:"tracked_days,omitempty"`
@@ -119,6 +120,10 @@ type DiskSMART struct {
 	ReadBytesPerSec       float64  `json:"read_bytes_per_sec,omitempty"`
 	WriteBytesPerSec      float64  `json:"write_bytes_per_sec,omitempty"`
 	IOPS                  float64  `json:"iops,omitempty"`
+	IsSystemDisk          bool     `json:"is_system_disk,omitempty"`
+	IsBridgedEMMC         bool     `json:"is_bridged_emmc,omitempty"`
+	SystemRole            string   `json:"system_role,omitempty"`
+	Serial                string   `json:"-"`
 	Available             bool     `json:"available"`
 	Note                  string   `json:"note,omitempty"`
 }
@@ -173,6 +178,7 @@ type Sampler struct {
 	prevDiskAt  time.Time
 	cachedSMART []DiskSMART
 	lastSMARTAt time.Time
+	SmartProbe  func(base DiskSMART, opts ProbeOptions) DiskSMART
 }
 
 func NewSampler() *Sampler {
@@ -222,7 +228,7 @@ func (s *Sampler) SampleWithOptions(sysRoot, procRoot string, withSMART bool, op
 	s.mu.Unlock()
 
 	if needSMART {
-		cached = collectSMARTWithOptions(sysRoot, opts)
+		cached = collectSMARTWithProbe(sysRoot, opts, s.SmartProbe)
 		s.mu.Lock()
 		s.cachedSMART = cached
 		s.lastSMARTAt = now
@@ -822,11 +828,19 @@ func collectSMART(sysRoot string) []DiskSMART {
 }
 
 func collectSMARTWithOptions(sysRoot string, opts ProbeOptions) []DiskSMART {
+	return collectSMARTWithProbe(sysRoot, opts, nil)
+}
+
+func collectSMARTWithProbe(sysRoot string, opts ProbeOptions, customProbe func(base DiskSMART, opts ProbeOptions) DiskSMART) []DiskSMART {
 	descs := discoverPhysicalDisks(sysRoot)
 	if len(descs) == 0 {
 		return nil
 	}
-	binPath, binErr := exec.LookPath("smartctl")
+	var binPath string
+	var binErr error
+	if customProbe == nil {
+		binPath, binErr = exec.LookPath("smartctl")
+	}
 	out := make([]DiskSMART, 0, len(descs))
 	for _, desc := range descs {
 		base := DiskSMART{
@@ -835,6 +849,10 @@ func collectSMARTWithOptions(sysRoot string, opts ProbeOptions) []DiskSMART {
 			Kind:          desc.kind,
 			CapacityBytes: desc.capacityBytes,
 			HealthLevel:   "unknown",
+		}
+		if customProbe != nil {
+			out = append(out, customProbe(base, opts))
+			continue
 		}
 		if binErr != nil {
 			base.Available = false
@@ -849,11 +867,27 @@ func collectSMARTWithOptions(sysRoot string, opts ProbeOptions) []DiskSMART {
 }
 
 func probeSMART(binPath string, base DiskSMART, opts ProbeOptions) DiskSMART {
+	isNVMe := strings.HasPrefix(filepath.Base(base.Device), "nvme")
 	// 机械/SATA 盘默认启用 -n standby 避免唤醒休眠盘体；NVMe 无旋转盘片直接探测。
 	args := []string{"-a", "-j", base.Device}
-	if opts.RespectStandby && !strings.HasPrefix(filepath.Base(base.Device), "nvme") {
+	if opts.RespectStandby && !isNVMe {
 		args = []string{"-n", "standby", "-a", "-j", base.Device}
 	}
+	parsed, ok := runSmartctlOnce(binPath, args, base, opts)
+	if ok && parsed.Available {
+		return parsed
+	}
+	// 部分 PCIe-NVMe 桥接芯片（如极空间 Z423 的 BayHub 桥接双 eMMC）在自动识别模式下可能读不到 NVMe 日志，
+	// 显式指定 -d nvme 重试一次，确保桥接盘也能稳定拿全 SMART 指标。
+	if isNVMe {
+		if retry, rok := runSmartctlOnce(binPath, []string{"-d", "nvme", "-a", "-j", base.Device}, base, opts); rok && retry.Available {
+			return retry
+		}
+	}
+	return parsed
+}
+
+func runSmartctlOnce(binPath string, args []string, base DiskSMART, opts ProbeOptions) (DiskSMART, bool) {
 	cmd := exec.Command(binPath, args...)
 	outBytes, err := cmd.Output()
 	if err != nil {
@@ -862,7 +896,7 @@ func probeSMART(binPath string, base DiskSMART, opts ProbeOptions) DiskSMART {
 			base.Available = false
 			base.HealthHeadline = "仅基础信息（SMART 未授权）"
 			base.Note = "读取 SMART 失败（容器需开启 privileged 或挂载对应 /dev 节点 + CAP_SYS_RAWIO）：" + err.Error()
-			return base
+			return base, false
 		}
 	}
 
@@ -871,9 +905,9 @@ func probeSMART(binPath string, base DiskSMART, opts ProbeOptions) DiskSMART {
 		base.Available = false
 		base.HealthHeadline = "解析 SMART 失败"
 		base.Note = perr.Error()
-		return base
+		return base, false
 	}
-	return parsed
+	return parsed, true
 }
 
 // ParseSmartJSON 从 smartctl -a -j 输出抽取 HDD / SATA SSD / NVMe 核心健康属性。
@@ -892,6 +926,7 @@ func ParseSmartJSONWithOptions(base DiskSMART, rawJSON []byte, opts ProbeOptions
 			} `json:"messages"`
 		} `json:"smartctl"`
 		ModelName    string `json:"model_name"`
+		SerialNumber string `json:"serial_number"`
 		RotationRate int    `json:"rotation_rate"`
 		UserCapacity struct {
 			Bytes int64 `json:"bytes"`
@@ -922,6 +957,7 @@ func ParseSmartJSONWithOptions(base DiskSMART, rawJSON []byte, opts ProbeOptions
 			PercentageUsed    int     `json:"percentage_used"`
 			DataUnitsWritten  int64   `json:"data_units_written"`
 			PowerOnHours      int64   `json:"power_on_hours"`
+			UnsafeShutdowns   int64   `json:"unsafe_shutdowns"`
 			MediaErrors       int64   `json:"media_errors"`
 		} `json:"nvme_smart_health_information_log"`
 	}
@@ -968,6 +1004,9 @@ func ParseSmartJSONWithOptions(base DiskSMART, rawJSON []byte, opts ProbeOptions
 	if payload.ModelName != "" {
 		d.Model = payload.ModelName
 	}
+	if payload.SerialNumber != "" {
+		d.Serial = strings.TrimSpace(payload.SerialNumber)
+	}
 	if payload.UserCapacity.Bytes > 0 {
 		d.CapacityBytes = payload.UserCapacity.Bytes
 	}
@@ -997,6 +1036,7 @@ func ParseSmartJSONWithOptions(base DiskSMART, rawJSON []byte, opts ProbeOptions
 		d.AvailableSpare = &spare
 		d.MediaErrors = nl.MediaErrors
 		d.CriticalWarning = nl.CriticalWarning
+		d.UnsafeShutdowns = nl.UnsafeShutdowns
 		if nl.Temperature > 0 && d.TempC <= 0 {
 			d.TempC = nl.Temperature
 		}

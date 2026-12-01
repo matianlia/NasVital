@@ -6,7 +6,7 @@
 
 ## 核心能力
 
-- **eMMC 系统盘健康与长期稳健预估**：解析 `/sys/block/mmcblk*/device/life_time`（高速缓存 `Type A` 与主存 `Type B`）与 `pre_eol_info`，并按自然日持久化所有块设备写入统计（`/data/daily_io.json`），基于近 7/30 天稳健日均推算剩余可用时长（越测越准、不随瞬时写入乱跳），支持跨完整档位跃迁的实测磨损校准与 `30/90/180/365 天` 每日/按周写入走势（可切换查看系统盘或任意物理盘，自动标注异常高写尖峰）。
+- **eMMC 系统盘健康与全平台系统盘适配**：原生解析 `/sys/block/mmcblk*/device/life_time`（高速缓存 `Type A` 与主存 `Type B`）与 `pre_eol_info`，同时原生兼容极空间 Z423 等经 BayHub PCIe-NVMe 桥接的双 32GB eMMC（自动区分主/备系统盘并以 SMART 实测 TBW 校准剩余年限），无板载 eMMC 的机型（如飞牛/群晖/通用 Linux）也可自动识别挂载 `/` 的 NVMe / SATA 系统盘接管顶部驾驶舱；按自然日持久化写入统计（`/data/daily_io.json`），支持 `30/90/180/365 天` 每日/按周写入走势。
 - **写入元凶定位（分区挂载 + 实时/日/月/总进程排行 + 活跃文件）**：自动把底层分区翻译为可读挂载目录（如 `/var/log`、`/overlay`），支持按 **实时速率 / 今日 / 本月 / 历史总累计** 四个维度追踪写入 Top 10 进程或容器（持久化至 `/data/writers_daily.json`），并展示热点进程当前正在以写模式打开的文件路径。
 - **独立主机实时负载监控**：只读采集 CPU 总占用 / 用户态 / 系统 / 磁盘等待占比、系统排队负荷（含核数压力翻译）、运行时长、内存文件缓存与交换区、宿主机物理网卡上下行吞吐，以及主板温感与风扇转速（RPM）。
 - **独立物理磁盘 SMART 体检与分介质寿命评估**：NVMe / SATA 固态盘支持结合已用寿命百分比与累计写入推算剩余服役时长与总耐写 TBW；机械硬盘展示服役时长（含折算年份与精确通电小时数）、启停/磁头加载计数（`04/0C/C1`）、坏扇区（`05/C5/C6/C7`）及近 7 天坏道增量监测（`/data/disk_smart_daily.json`），默认开启 `-n standby` 避让休眠盘，并支持一键查看单盘长期日写入趋势。
@@ -67,7 +67,7 @@ go build -o emmcguard ./cmd/emmcguard
 
 # 多架构 Docker 镜像构建
 docker buildx build --platform linux/amd64,linux/arm64 \
-  --build-arg VERSION=0.3.1 -t yourname/nasvital:latest --push .
+  --build-arg VERSION=0.3.2 -t yourname/nasvital:latest --push .
 ```
 
 ## 技术原理简述

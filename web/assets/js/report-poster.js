@@ -70,6 +70,10 @@
     return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate()) + " " + p(d.getHours()) + ":" + p(d.getMinutes());
   }
 
+  function isSmartSysDev(dev) {
+    return Boolean(dev && dev.kind && dev.kind !== "emmc");
+  }
+
   function computePrimaryEMMCStats(report) {
     const list = report.emmc || [];
     if (!list.length) return null;
@@ -84,16 +88,27 @@
       });
     }
 
-    const worstTyp = Math.max(primary.life_time_typ_a || 0, primary.life_time_typ_b || 0);
-    const remainPct = worstTyp >= 11 ? 0 : (primary.used_percent >= 0 ? Math.max(0, 100 - primary.used_percent) : null);
+    const isSmart = isSmartSysDev(primary);
+    const worstTyp = isSmart ? -1 : Math.max(primary.life_time_typ_a || 0, primary.life_time_typ_b || 0);
+    const usedPct = primary.used_percent >= 0 ? primary.used_percent : null;
+    const remainPct = !isSmart && worstTyp >= 11 ? 0 : (usedPct != null ? Math.max(0, 100 - usedPct) : null);
     const factor = report.endurance_factor || 1000;
     const daily = report.daily_io || {};
-    const stableDaily = Number(daily.stable_daily_bytes) || 0;
+    let stableDaily = Number(daily.stable_daily_bytes) || 0;
     const sizeBytes = Number(primary.size_bytes) || 0;
+    const totalWritten = Number(primary.total_written_bytes) || 0;
+    const powerHours = Number(primary.power_on_hours) || 0;
 
     let remainBytes = null;
-    if (remainPct != null && sizeBytes > 0) {
-      if (daily.calibrated_tier_bytes > 0) {
+    let smartCalibrated = false;
+    let impliedTBW = null;
+    if (isSmart && primary.smart_available && usedPct != null && usedPct >= 2 && totalWritten > 0) {
+      const impliedTotal = totalWritten / (usedPct / 100);
+      impliedTBW = impliedTotal / 1e12;
+      remainBytes = Math.max(0, impliedTotal - totalWritten);
+      smartCalibrated = true;
+    } else if (remainPct != null && sizeBytes > 0) {
+      if (!isSmart && daily.calibrated_tier_bytes > 0) {
         const remainTiers = Math.max(0, 10 - worstTyp);
         remainBytes = daily.calibrated_tier_bytes * remainTiers;
       } else {
@@ -101,9 +116,30 @@
       }
     }
 
+    if (stableDaily <= 0 && powerHours >= 24 && totalWritten > 0) {
+      stableDaily = totalWritten / (powerHours / 24);
+    }
+
     let estText = "样本积累中";
-    if (worstTyp >= 11 || remainPct === 0) {
+    let basisText = daily.basis_label || "基于长期日均写入量预估剩余可用时长";
+    let confText = daily.calibrated_note || daily.confidence_label || "样本统计中";
+
+    if ((!isSmart && worstTyp >= 11) || remainPct === 0) {
       estText = "0 天（超限）";
+    } else if (isSmart && !primary.smart_available) {
+      estText = "待 SMART 授权";
+      confText = "开启 privileged: true 读取寿命";
+    } else if (isSmart && primary.est_remain_days != null && primary.est_remain_days > 0) {
+      estText = fmtDaysHuman(primary.est_remain_days);
+      basisText = "基于 SMART 实测损耗率与日均写入预估";
+      confText = impliedTBW ? "SMART 实测校准 · 推算总耐写 ~" + impliedTBW.toFixed(1) + " TBW" : "SMART 实测校准";
+    } else if (smartCalibrated && powerHours >= 24) {
+      const estHist = (powerHours / 24) * (remainPct / usedPct);
+      const estDaily = (daily.tracked_days >= 3 && Number(daily.stable_daily_bytes) > 512) ? (remainBytes / Number(daily.stable_daily_bytes)) : 0;
+      const chosen = estDaily > 0 ? (estDaily * 0.6 + estHist * 0.4) : estHist;
+      estText = fmtDaysHuman(chosen);
+      basisText = estDaily > 0 ? "结合近期日均写入与 SMART 历史损耗率" : "基于 SMART 累计通电与已用损耗率推算";
+      confText = "SMART 实测校准 · 推算总耐写 ~" + impliedTBW.toFixed(1) + " TBW";
     } else if (remainBytes != null && stableDaily > 512) {
       estText = fmtDaysHuman(remainBytes / stableDaily);
     } else if (remainBytes != null && daily.tracked_days > 0) {
@@ -112,11 +148,15 @@
 
     return {
       dev: primary,
+      isSmart,
+      smartCalibrated,
       worstTyp,
       remainPct,
       stableDaily,
       remainBytes,
       estText,
+      basisText,
+      confText,
       daily,
     };
   }
@@ -136,14 +176,24 @@
 
     const em = computePrimaryEMMCStats(report);
     if (em) {
-      lines.push("## 一、eMMC 系统盘健康总览");
+      const isGenericSys = em.dev.kind === "nvme_sys" || em.dev.kind === "sata_sys";
+      lines.push(isGenericSys ? "## 一、系统盘健康总览" : "## 一、eMMC 系统盘健康总览");
       lines.push("");
       (report.emmc || []).forEach((d) => {
-        const worst = Math.max(d.life_time_typ_a || 0, d.life_time_typ_b || 0);
-        const rem = worst >= 11 ? "0%" : (d.used_percent >= 0 ? Math.max(0, 100 - d.used_percent) + "%" : "未知");
-        lines.push("- **" + d.name + "**" + (d.model ? "（" + d.model + "）" : "") + "：" + (LEVEL_TEXT[d.level] || d.level) + " · 剩余健康 " + rem + " · 高速缓存(A) 第 " + d.life_time_typ_a + " 档 / 主存(B) 第 " + d.life_time_typ_b + " 档 · 预寿命状态 " + d.pre_eol_info);
+        if (isSmartSysDev(d)) {
+          const rem = d.used_percent >= 0 ? Math.max(0, 100 - d.used_percent) + "%" : "未知";
+          const roleTag = d.role ? " · " + d.role : "";
+          const spareTxt = d.available_spare != null ? " · 备用块 " + d.available_spare + "%" : "";
+          const wrTxt = d.total_written_bytes > 0 ? " · 累计写入 " + fmtBytesHuman(d.total_written_bytes) : "";
+          const ageTxt = d.power_on_hours > 0 ? " · 已服役 " + fmtHoursAge(d.power_on_hours) : "";
+          lines.push("- **" + d.name + "**" + (d.model ? "（" + d.model + "）" : "") + roleTag + "：" + (LEVEL_TEXT[d.level] || d.level) + " · 剩余健康 " + rem + spareTxt + wrTxt + ageTxt);
+        } else {
+          const worst = Math.max(d.life_time_typ_a || 0, d.life_time_typ_b || 0);
+          const rem = worst >= 11 ? "0%" : (d.used_percent >= 0 ? Math.max(0, 100 - d.used_percent) + "%" : "未知");
+          lines.push("- **" + d.name + "**" + (d.model ? "（" + d.model + "）" : "") + "：" + (LEVEL_TEXT[d.level] || d.level) + " · 剩余健康 " + rem + " · 高速缓存(A) 第 " + d.life_time_typ_a + " 档 / 主存(B) 第 " + d.life_time_typ_b + " 档 · 预寿命状态 " + d.pre_eol_info);
+        }
       });
-      lines.push("- **长期稳定预估剩余时长**：" + em.estText + "（" + (em.daily.confidence_label || "样本统计中") + "）");
+      lines.push("- **长期稳定预估剩余时长**：" + em.estText + "（" + em.confText + "）");
       lines.push("- **稳定日均写入**：" + fmtBytesHuman(em.stableDaily) + "/天 · 近 7 天日均 " + fmtBytesHuman(em.daily.avg_daily_bytes_7d) + "/天 · 近 30 天日均 " + fmtBytesHuman(em.daily.avg_daily_bytes_30d) + "/天");
       if (em.daily.calibrated_note) {
         lines.push("- **实测校准**：" + em.daily.calibrated_note);
@@ -508,8 +558,9 @@
 
     ctx.fillStyle = T.muted;
     ctx.font = "500 21px " + FONT_SANS;
+    const emSysName = em && (em.dev.kind === "nvme_sys" || em.dev.kind === "sata_sys") ? "系统盘 · " : (em ? "eMMC 系统盘 · " : "");
     const subSummary =
-      (em ? "eMMC 系统盘 · " : "") +
+      emSysName +
       "主机实时负载 · " +
       (disks.length ? disks.length + " 块物理硬盘体检" : "存储系统巡检");
     ctx.fillText(subSummary, PAD, titleY + 66);
@@ -573,12 +624,17 @@
       ctx.fillStyle = T.accent;
       ctx.font = "700 17px " + FONT_SANS;
       ctx.textBaseline = "top";
-      ctx.fillText("01  eMMC 系统盘健康与长期寿命预估", PAD + 32, y + 26);
+      const sec01Title = em.dev.kind === "emmc_nvme_bridge"
+        ? "01  eMMC 系统盘健康（BayHub 桥接）"
+        : (em.dev.kind === "nvme_sys" || em.dev.kind === "sata_sys"
+          ? "01  系统盘健康与长期寿命预估"
+          : "01  eMMC 系统盘健康与长期寿命预估");
+      ctx.fillText(sec01Title, PAD + 32, y + 26);
 
       ctx.fillStyle = T.faint;
       ctx.font = "600 15px " + FONT_MONO;
       ctx.textAlign = "right";
-      const rightMeta = em.dev.name + (em.dev.model ? " · " + em.dev.model : "");
+      const rightMeta = em.dev.name + (em.dev.role ? " (" + em.dev.role + ")" : "") + (em.dev.model ? " · " + em.dev.model : "");
       ctx.fillText(fitText(ctx, rightMeta, 480), PAD + CW - 32, y + 27);
       ctx.textAlign = "left";
 
@@ -631,21 +687,28 @@
       const rx = PAD + 252;
       ctx.fillStyle = T.muted;
       ctx.font = "600 17px " + FONT_SANS;
-      ctx.fillText(em.daily.basis_label || "基于长期日均写入量预估剩余可用时长", rx, y + 76);
+      ctx.fillText(em.basisText, rx, y + 76);
 
       ctx.fillStyle = emCol.fg;
       ctx.font = "800 52px " + FONT_SANS;
       ctx.fillText(em.estText, rx, y + 106);
 
-      const confTxt = em.daily.calibrated_note || em.daily.confidence_label || "样本统计中";
       ctx.font = "600 16px " + FONT_SANS;
-      drawPill(ctx, rx, y + 174, fitText(ctx, confTxt, 630), T.accent, T.accentSoft, 16);
+      drawPill(ctx, rx, y + 174, fitText(ctx, em.confText, 630), T.accent, T.accentSoft, 16);
 
       // 3 个关键 KPI 格
+      const midKv = em.isSmart
+        ? {
+            k: em.dev.available_spare != null ? "已用寿命 / 备用块" : "已用寿命 / 累计写入",
+            v: em.dev.available_spare != null
+              ? (em.dev.used_percent >= 0 ? em.dev.used_percent + "%" : "—") + " / " + em.dev.available_spare + "%"
+              : (em.dev.used_percent >= 0 ? em.dev.used_percent + "%" : "—") + " / " + fmtBytesHuman(em.dev.total_written_bytes),
+          }
+        : { k: "高速缓存(A) / 主存(B)", v: "第 " + em.dev.life_time_typ_a + " 档 / 第 " + em.dev.life_time_typ_b + " 档" };
       const kvs = [
         { k: "长期稳定日均写入", v: fmtBytesHuman(em.stableDaily) + "/天" },
-        { k: "高速缓存(A) / 主存(B)", v: "第 " + em.dev.life_time_typ_a + " 档 / 第 " + em.dev.life_time_typ_b + " 档" },
-        { k: "理论剩余可写额度", v: em.remainBytes != null ? fmtBytesHuman(em.remainBytes) : "—" },
+        midKv,
+        { k: em.smartCalibrated ? "推算剩余可写额度" : "理论剩余可写额度", v: em.remainBytes != null ? fmtBytesHuman(em.remainBytes) : "—" },
       ];
       const kvY = y + 226;
       const kvW = (CW - 64 - 24) / 3;

@@ -4,5 +4,7 @@
 *.md
 !README.md
 data/
+delivery/
+docs/
 *.tmp
 emmcguard

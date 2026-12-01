@@ -1411,6 +1411,10 @@ svg.i.sm { width: 15px; height: 15px; }
   color: var(--text);
   font-family: var(--mono);
 }
+.endurance-wrap[hidden],
+#smartCalibBadge[hidden] {
+  display: none;
+}
 .disk-kind-tag {
   padding: 1px 7px;
   border-radius: 5px;
@@ -1419,6 +1423,16 @@ svg.i.sm { width: 15px; height: 15px; }
   background: var(--surface-2);
   border: 1px solid var(--line);
   color: var(--pri);
+  white-space: nowrap;
+}
+.disk-sys-tag {
+  padding: 1px 7px;
+  border-radius: 5px;
+  font-size: 0.69rem;
+  font-weight: 700;
+  background: color-mix(in srgb, var(--good) 14%, var(--surface-2));
+  border: 1px solid color-mix(in srgb, var(--good) 38%, transparent);
+  color: var(--good);
   white-space: nowrap;
 }
 .disk-model-sub {
@@ -1659,26 +1673,50 @@ svg.i.sm { width: 15px; height: 15px; }
 
 .donate-fab {
   position: fixed;
-  right: 18px;
-  bottom: 18px;
+  right: 20px;
+  bottom: 20px;
   z-index: 40;
-  height: 38px;
-  padding: 0 13px;
+  height: 44px;
+  padding: 0 16px;
   border-radius: 99px;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  background: var(--panel-bg);
-  border: 1px solid var(--line-strong);
-  box-shadow: var(--shadow-float);
-  color: var(--pri);
-  font-size: 0.78rem;
-  font-weight: 650;
+  gap: 8px;
+  background: color-mix(in srgb, #e11d48 14%, var(--panel-bg));
+  border: 1.5px solid rgba(239, 68, 68, 0.58);
+  box-shadow: 0 10px 26px -6px rgba(225, 29, 72, 0.36), var(--shadow-float);
+  color: var(--text);
+  font-size: 0.84rem;
+  font-weight: 700;
+  letter-spacing: 0.01em;
   cursor: pointer;
-  transition: transform .18s var(--ease), border-color .18s;
+  transition: transform .18s var(--ease), border-color .18s, box-shadow .18s, background .18s;
 }
-.donate-fab:hover { transform: translateY(-2px); border-color: var(--pri); }
-.donate-fab svg { width: 15px; height: 15px; fill: currentColor; }
+:root[data-mode="light"] .donate-fab {
+  background: #fff5f6;
+  border-color: rgba(225, 29, 72, 0.45);
+  color: #b91c1c;
+  box-shadow: 0 10px 24px -8px rgba(225, 29, 72, 0.28), 0 4px 12px rgba(24, 24, 28, 0.10);
+}
+.donate-fab:hover {
+  transform: translateY(-2px);
+  border-color: #ef4444;
+  background: color-mix(in srgb, #e11d48 22%, var(--panel-bg));
+  box-shadow: 0 14px 30px -6px rgba(225, 29, 72, 0.48), var(--shadow-float);
+}
+:root[data-mode="light"] .donate-fab:hover {
+  background: #ffe4e8;
+  border-color: #e11d48;
+}
+.donate-fab svg {
+  width: 17px;
+  height: 17px;
+  fill: #ef4444;
+  flex-shrink: 0;
+  filter: drop-shadow(0 1px 4px rgba(239, 68, 68, 0.45));
+  transition: transform .22s var(--ease);
+}
+.donate-fab:hover svg { transform: scale(1.16); }
 
 dialog.donate-dialog,
 dialog.consent-dialog,

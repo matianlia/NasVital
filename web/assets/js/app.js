@@ -56,9 +56,12 @@
     sectionNav: document.getElementById("sectionNav"),
     lastTickTime: document.getElementById("lastTickTime"),
 
+    cockpitTitleText: document.getElementById("cockpitTitleText"),
     devicePills: document.getElementById("devicePills"),
     fleetSummaryPill: document.getElementById("fleetSummaryPill"),
 
+    enduranceWrap: document.getElementById("enduranceWrap"),
+    smartCalibBadge: document.getElementById("smartCalibBadge"),
     enduranceSelect: document.getElementById("enduranceSelect"),
     enduranceFace: document.getElementById("enduranceFace"),
     lifespanDevTag: document.getElementById("lifespanDevTag"),
@@ -67,12 +70,15 @@
     lifespanRemainTime: document.getElementById("lifespanRemainTime"),
     lifespanAdjustBadge: document.getElementById("lifespanAdjustBadge"),
     lifespanInstantHint: document.getElementById("lifespanInstantHint"),
+    lifespanRateLabel: document.getElementById("lifespanRateLabel"),
     lifespanRateVal: document.getElementById("lifespanRateVal"),
     lifespanInstantVs24h: document.getElementById("lifespanInstantVs24h"),
+    lifespanBudgetLabel: document.getElementById("lifespanBudgetLabel"),
     lifespanBudgetVal: document.getElementById("lifespanBudgetVal"),
     lifespanFootNote: document.getElementById("lifespanFootNote"),
 
     statEolPanel: document.getElementById("statEolPanel"),
+    statEolTitle: document.getElementById("statEolTitle"),
     statEolRaw: document.getElementById("statEolRaw"),
     statEolVal: document.getElementById("statEolVal"),
     statEolSub: document.getElementById("statEolSub"),
@@ -83,6 +89,7 @@
     statIopsHint: document.getElementById("statIopsHint"),
     statDwpdVal: document.getElementById("statDwpdVal"),
     statDwpdSub: document.getElementById("statDwpdSub"),
+    statTierTitle: document.getElementById("statTierTitle"),
     statTierBadge: document.getElementById("statTierBadge"),
     statTierBody: document.getElementById("statTierBody"),
 
@@ -114,12 +121,14 @@
     writersSubHint: document.getElementById("writersSubHint"),
     writersListHost: document.getElementById("writersListHost"),
 
+    wearChartTitle: document.getElementById("wearChartTitle"),
     wearWindowBadge: document.getElementById("wearWindowBadge"),
     wearChartHost: document.getElementById("wearChartHost"),
     wearLegendHost: document.getElementById("wearLegendHost"),
     wearTableBtn: document.getElementById("wearTableBtn"),
     wearTableWrap: document.getElementById("wearTableWrap"),
 
+    diagCardTitle: document.getElementById("diagCardTitle"),
     diagBadge: document.getElementById("diagBadge"),
     diagBody: document.getElementById("diagBody"),
 
@@ -156,6 +165,7 @@
 
     trendSummaryPills: document.getElementById("trendSummaryPills"),
     heatmapContainer: document.getElementById("heatmapContainer"),
+    monthlyChartTitle: document.getElementById("monthlyChartTitle"),
     monthlyChart: document.getElementById("monthlyChart"),
     monthlyTableToggle: document.getElementById("monthlyTableToggle"),
     monthlyTableWrap: document.getElementById("monthlyTableWrap"),
@@ -843,6 +853,10 @@
 
   // ---------- 设备切换胶囊 ----------
 
+  function isSmartSystemDevice(dev) {
+    return Boolean(dev && dev.kind && dev.kind !== "emmc");
+  }
+
   function getActiveDevice() {
     if (!state.devices.length) return null;
     return state.devices.find((d) => d.name === state.currentDevice) || state.devices[0];
@@ -850,15 +864,35 @@
 
   function renderDevicePills() {
     const devices = state.devices || [];
+    const activeDev = getActiveDevice();
+    const isBridgeFleet = devices.some((d) => d.kind === "emmc_nvme_bridge");
+    const isGenericSysFleet = devices.length > 0 && devices.every((d) => d.kind === "nvme_sys" || d.kind === "sata_sys");
+
+    if (els.cockpitTitleText) {
+      if (isBridgeFleet) {
+        els.cockpitTitleText.textContent = "eMMC 系统盘寿命与实时监测（BayHub 桥接）";
+      } else if (isGenericSysFleet) {
+        els.cockpitTitleText.textContent = "系统盘寿命与实时监测（" + (activeDev && activeDev.kind === "nvme_sys" ? "NVMe" : "SATA") + "）";
+      } else {
+        els.cockpitTitleText.textContent = "eMMC 系统盘寿命与实时监测";
+      }
+    }
+
     if (els.fleetSummaryPill) {
       const counts = { ok: 0, warn: 0, crit: 0 };
       devices.forEach((d) => {
         const lvl = safeLevel(d.health && d.health.level);
         if (counts[lvl] != null) counts[lvl]++;
       });
-      els.fleetSummaryPill.textContent = devices.length
-        ? "共 " + devices.length + " 块 eMMC（正常 " + counts.ok + " · 关注 " + counts.warn + " · 高危 " + counts.crit + "）"
-        : "未检测到 eMMC";
+      if (!devices.length) {
+        els.fleetSummaryPill.textContent = "未检测到系统盘";
+      } else if (isBridgeFleet) {
+        els.fleetSummaryPill.textContent = "共 " + devices.length + " 块板载 eMMC · 桥接（正常 " + counts.ok + " · 关注 " + counts.warn + " · 高危 " + counts.crit + "）";
+      } else if (isGenericSysFleet) {
+        els.fleetSummaryPill.textContent = "共 " + devices.length + " 块系统盘（正常 " + counts.ok + " · 关注 " + counts.warn + " · 高危 " + counts.crit + "）";
+      } else {
+        els.fleetSummaryPill.textContent = "共 " + devices.length + " 块 eMMC（正常 " + counts.ok + " · 关注 " + counts.warn + " · 高危 " + counts.crit + "）";
+      }
     }
 
     if (!els.devicePills) return;
@@ -870,13 +904,15 @@
     els.devicePills.innerHTML = devices.map((d) => {
       const active = d.name === state.currentDevice;
       const lvl = safeLevel(d.health && d.health.level);
-      const worstTyp = Math.max(d.life_time_typ_a || 0, d.life_time_typ_b || 0);
-      const remain = worstTyp >= 11 ? "0%" : (d.health && d.health.used_percent >= 0 ? Math.max(0, 100 - d.health.used_percent) + "%" : "—");
+      const isSmart = isSmartSystemDevice(d);
+      const worstTyp = isSmart ? -1 : Math.max(d.life_time_typ_a || 0, d.life_time_typ_b || 0);
+      const remain = !isSmart && worstTyp >= 11 ? "0%" : (d.health && d.health.used_percent >= 0 ? Math.max(0, 100 - d.health.used_percent) + "%" : "—");
+      const rolePrefix = d.role ? d.role + " · " : "";
       return (
         '<button class="dev-pill" type="button" data-pick-dev="' + escapeHtml(d.name) + '" aria-pressed="' + active + '">' +
           '<span class="dev-pill-dot ' + lvl + '" aria-hidden="true"></span>' +
           "<span>" + escapeHtml(d.name) + "</span>" +
-          '<span class="mini muted">' + escapeHtml(EOL_SHORT[lvl] + " · 余" + remain) + "</span>" +
+          '<span class="mini muted">' + escapeHtml(rolePrefix + EOL_SHORT[lvl] + " · 余" + remain) + "</span>" +
         "</button>"
       );
     }).join("");
@@ -944,19 +980,28 @@
     return "> 100 年";
   }
 
-  // v0.3.0：主寿命预估完全锚定持久化长期稳定日均（7d/30d 滚动均值或实测档位校准），
-  // 彻底消除瞬时写入尖峰引起的主数字乱跳；瞬时速率退居次要辅助提示。
+  // v0.3.2：支持原生 eMMC（长期日均 + 档位校准）与 BayHub 桥接 eMMC / NVMe / SATA 系统盘（SMART 实测 TBW & 历史损耗校准）
   function calcRemainingLifespan(dev, disk, enduranceFactor) {
-    const worstTyp = Math.max(dev.life_time_typ_a || 0, dev.life_time_typ_b || 0);
+    const isSmart = isSmartSystemDevice(dev);
+    const worstTyp = isSmart ? -1 : Math.max(dev.life_time_typ_a || 0, dev.life_time_typ_b || 0);
     const usedPct = dev.health && dev.health.used_percent >= 0 ? dev.health.used_percent : null;
-    const remainPct = worstTyp >= 11 ? 0 : (usedPct != null ? Math.max(0, 100 - usedPct) : null);
+    const remainPct = !isSmart && worstTyp >= 11 ? 0 : (usedPct != null ? Math.max(0, 100 - usedPct) : null);
     const sizeBytes = Number(dev.size_bytes) || 0;
-    const remainFrac = remainPct != null ? remainPct / 100 : (dev.pre_eol_info === 1 ? 0.5 : null);
+    const remainFrac = remainPct != null ? remainPct / 100 : (!isSmart && dev.pre_eol_info === 1 ? 0.5 : null);
 
-    const calibratedTierBytes = Number(disk && disk.calibrated_tier_bytes) || 0;
+    const calibratedTierBytes = !isSmart ? (Number(disk && disk.calibrated_tier_bytes) || 0) : 0;
+    const totalWrittenBytes = Number(dev.total_written_bytes) || 0;
+    const powerOnHours = Number(dev.power_on_hours) || 0;
+
+    let smartCalibrated = false;
     let totalRatedBytes = sizeBytes > 0 ? sizeBytes * enduranceFactor : 0;
     let remainBytes = (totalRatedBytes > 0 && remainFrac != null) ? totalRatedBytes * remainFrac : null;
-    if (calibratedTierBytes > 0 && worstTyp >= 1 && worstTyp <= 10) {
+
+    if (isSmart && dev.smart_available && usedPct != null && usedPct >= 2 && totalWrittenBytes > 0) {
+      totalRatedBytes = totalWrittenBytes / (usedPct / 100);
+      remainBytes = Math.max(0, totalRatedBytes - totalWrittenBytes);
+      smartCalibrated = true;
+    } else if (!isSmart && calibratedTierBytes > 0 && worstTyp >= 1 && worstTyp <= 10) {
       totalRatedBytes = calibratedTierBytes * 10;
       remainBytes = calibratedTierBytes * Math.max(0, 10 - worstTyp);
     }
@@ -966,13 +1011,21 @@
     const instantBps = disk ? Math.max(0, Number(disk.write_bytes_per_sec) || 0) : 0;
     const dailyFrom24h = disk && sampleWinSec >= 30 ? write24hBytes * (86400 / Math.min(86400, sampleWinSec)) : 0;
     const dailyFromInstant = instantBps * 86400;
+    const histDailyFromSmart = (isSmart && powerOnHours >= 24 && totalWrittenBytes > 0)
+      ? (totalWrittenBytes / (powerOnHours / 24))
+      : 0;
 
-    // 优先采用后端持久化计算出的长期稳定日均写入量
-    const stableDaily = disk && Number(disk.stable_daily_bytes) > 0 ? Number(disk.stable_daily_bytes) : dailyFrom24h;
+    // 优先采用后端持久化计算出的长期稳定日均写入量；首日刚装机且带 SMART 累计写入时回退展示历史通电折算日均
+    let stableDaily = disk && Number(disk.stable_daily_bytes) > 0 ? Number(disk.stable_daily_bytes) : dailyFrom24h;
+    let usedHistDailyFallback = false;
+    if (stableDaily < 512 && histDailyFromSmart >= 512) {
+      stableDaily = histDailyFromSmart;
+      usedHistDailyFallback = true;
+    }
     const todayWritten = disk && Number(disk.today_written_bytes) > 0 ? Number(disk.today_written_bytes) : write24hBytes;
     const conf = (disk && disk.confidence) || "low";
     const confLabel = (disk && disk.calibrated_note) || (disk && disk.confidence_label) || "样本积累中（可信度低）";
-    const basisLabel = (disk && disk.basis_label) || "基于累计日均写入量预估剩余时长";
+    let basisLabel = (disk && disk.basis_label) || "基于累计日均写入量预估剩余时长";
 
     const baseLvl = safeLevel(dev.health && dev.health.level);
     let timeText = "暂无数据";
@@ -981,12 +1034,63 @@
     let adjLevel = conf === "high" ? "ok" : conf === "medium" ? "warn" : "unknown";
     let instantHint = "瞬时负荷参考：等待实时采样";
 
-    if (worstTyp >= 11 || remainFrac === 0) {
+    if ((!isSmart && worstTyp >= 11) || remainFrac === 0) {
       timeText = "0 天";
       level = "crit";
-      adjText = "已超厂商预估上限（0x0B+）· 需立即备份迁移";
+      adjText = isSmart ? "已用寿命达 100% · 需立即备份迁移" : "已超厂商预估上限（0x0B+）· 需立即备份迁移";
       adjLevel = "crit";
-      instantHint = "提示：芯片寄存器已达超限档位，请优先备份数据";
+      instantHint = "提示：系统盘寿命已达上限，请优先备份数据";
+    } else if (isSmart && !dev.smart_available) {
+      timeText = "待 SMART 授权";
+      level = "unknown";
+      adjText = "开启 privileged: true 可读取寿命百分比与累计写入";
+      adjLevel = "unknown";
+      instantHint = disk ? ("当前实时写入 " + fmtBytesPerSec(instantBps) + "，日写入趋势不受影响") : "等待 /proc/diskstats 采样";
+    } else if (isSmart && smartCalibrated) {
+      const estFromHistory = powerOnHours >= 24 ? (powerOnHours / 24) * (remainPct / usedPct) : 0;
+      const trackedDays = Number(disk && disk.tracked_days) || 0;
+      const diskStable = disk ? Number(disk.stable_daily_bytes) || 0 : 0;
+      const estFromDaily = (trackedDays >= 3 && diskStable >= 512 && remainBytes > 0) ? (remainBytes / diskStable) : 0;
+      let days = 0;
+      if (estFromDaily > 0 && estFromHistory > 0) {
+        days = estFromDaily * 0.6 + estFromHistory * 0.4;
+        basisLabel = "结合近 " + trackedDays + " 天日均与 SMART 历史损耗率";
+      } else if (estFromHistory > 0) {
+        days = estFromHistory;
+        basisLabel = "基于 SMART 累计通电与已用损耗率推算";
+      } else if (estFromDaily > 0) {
+        days = estFromDaily;
+        basisLabel = "基于近期日均写入与 SMART 推算 TBW";
+      } else if (dev.est_remain_days != null && dev.est_remain_days > 0) {
+        days = Number(dev.est_remain_days);
+        basisLabel = "基于 SMART 实测损耗推算剩余服役时长";
+      }
+      const tbwStr = (totalRatedBytes / 1e12).toFixed(1) + " TBW";
+      if (days > 0) {
+        timeText = fmtRemainDays(days);
+        if (days < 90) level = "crit";
+        else if (days < 365 && level === "ok") level = "warn";
+        adjText = "SMART 实测校准 · 累计已写 " + fmtBytesTotal(totalWrittenBytes) + "（推算 ~" + tbwStr + "）";
+        adjLevel = usedPct >= 5 || trackedDays >= 7 ? "ok" : "warn";
+      } else {
+        timeText = "> 100 年";
+        adjText = "SMART 实测校准 · 推算总耐写 ~" + tbwStr;
+        adjLevel = "ok";
+      }
+      if (dailyFromInstant >= 512 && remainBytes > 0) {
+        const instDays = remainBytes / dailyFromInstant;
+        if (stableDaily >= 512 && dailyFromInstant > stableDaily * 2.5) {
+          instantHint = "瞬时负荷参考：当前写入偏高（" + fmtBytesPerSec(instantBps) + "），若持续按此刻速率折合 " + fmtRemainDays(instDays);
+        } else if (stableDaily >= 512 && dailyFromInstant < stableDaily * 0.6) {
+          instantHint = "瞬时负荷参考：此刻处于低写空闲期（" + fmtBytesPerSec(instantBps) + "），主预估保持长期平稳";
+        } else {
+          instantHint = "瞬时负荷参考：当前写入速率 " + fmtBytesPerSec(instantBps) + "（此刻折合 " + fmtRemainDays(instDays) + "）";
+        }
+      } else {
+        instantHint = dev.role === "双系统备盘"
+          ? "双系统冗余备盘当前处于静默待命状态"
+          : "瞬时负荷参考：当前几乎无写入，主预估基于 SMART 实测损耗保持稳定";
+      }
     } else if (!sizeBytes || remainFrac == null || !disk) {
       timeText = "等待容量/写入采样";
       level = "unknown";
@@ -996,7 +1100,7 @@
     } else if (stableDaily < 512) {
       timeText = "> 100 年";
       level = "ok";
-      adjText = confLabel;
+      adjText = isSmart && usedPct != null && usedPct < 2 ? "损耗极低（已用 " + usedPct + "%）· 寿命余量充沛" : confLabel;
       adjLevel = "ok";
       instantHint = "瞬时负荷参考：当前写入极低，寿命余量充沛";
     } else {
@@ -1020,6 +1124,9 @@
     }
 
     return {
+      isSmart,
+      smartCalibrated,
+      usedHistDailyFallback,
       remainPct,
       remainBytes,
       totalRatedBytes,
@@ -1063,12 +1170,23 @@
     const disk = diskGroup ? diskGroup.disk : null;
 
     if (dev) {
+      const isSmart = isSmartSystemDevice(dev);
       const lvl = safeLevel(dev.health && dev.health.level);
-      const worstTyp = Math.max(dev.life_time_typ_a || 0, dev.life_time_typ_b || 0);
+      const worstTyp = isSmart ? -1 : Math.max(dev.life_time_typ_a || 0, dev.life_time_typ_b || 0);
       const calc = calcRemainingLifespan(dev, disk, state.enduranceFactor);
 
+      if (els.enduranceWrap) els.enduranceWrap.hidden = Boolean(calc.smartCalibrated);
+      if (els.smartCalibBadge) els.smartCalibBadge.hidden = !calc.smartCalibrated;
+      if (els.lifespanRateLabel) {
+        els.lifespanRateLabel.textContent = calc.usedHistDailyFallback ? "历史折算日均写入" : "长期稳定日均写入";
+      }
+      if (els.lifespanBudgetLabel) {
+        els.lifespanBudgetLabel.textContent = calc.smartCalibrated ? "推算剩余可写额度" : "理论剩余可写额度";
+      }
+
       if (els.lifespanDevTag) {
-        els.lifespanDevTag.textContent = dev.name + (dev.model ? " · " + dev.model : "");
+        const roleTag = dev.role ? " (" + dev.role + ")" : "";
+        els.lifespanDevTag.textContent = dev.name + roleTag + (dev.model ? " · " + dev.model : "");
       }
       if (els.lifespanRingHost) {
         els.lifespanRingHost.innerHTML = lifespanRingSvg(calc.remainPct, calc.level);
@@ -1088,8 +1206,10 @@
         els.lifespanInstantHint.textContent = calc.instantHint;
       }
       if (els.lifespanRateVal) {
-        els.lifespanRateVal.textContent = disk ? fmtBytesPerDay(calc.effectiveDailyBytes) : "—";
-        if (disk && (disk.avg_daily_bytes_7d > 0 || disk.avg_daily_bytes_30d > 0)) {
+        els.lifespanRateVal.textContent = (disk || calc.usedHistDailyFallback) ? fmtBytesPerDay(calc.effectiveDailyBytes) : "—";
+        if (calc.usedHistDailyFallback) {
+          els.lifespanRateVal.title = "基于 SMART 累计写入 " + fmtBytesTotal(dev.total_written_bytes) + " ÷ 已通电 " + fmtHoursAsAge(dev.power_on_hours);
+        } else if (disk && (disk.avg_daily_bytes_7d > 0 || disk.avg_daily_bytes_30d > 0)) {
           els.lifespanRateVal.title = "近 7 天日均 " + fmtBytesPerDay(disk.avg_daily_bytes_7d) + " · 近 30 天日均 " + fmtBytesPerDay(disk.avg_daily_bytes_30d);
         }
       }
@@ -1115,24 +1235,76 @@
 
       els.statEolPanel.className = "gpanel stat-panel status-solid " + lvl;
       els.statEolVal.textContent = EOL_SHORT[lvl] || "无数据";
-      els.statEolRaw.textContent = dev.raw_pre_eol_info ? "EOL " + dev.raw_pre_eol_info : "—";
-      if (worstTyp >= 11 && dev.pre_eol_info === 1) {
-        els.statEolSub.textContent = "固件预寿命仍报正常，但 life_time 已超上限";
-      } else {
-        els.statEolSub.textContent = dev.health && dev.health.level_label ? dev.health.level_label : "暂无结论";
-      }
+      if (isSmart) {
+        if (els.statEolTitle) els.statEolTitle.textContent = "SMART 健康状态";
+        els.statEolRaw.textContent = dev.smart_available
+          ? (dev.kind === "sata_sys" ? "ATA " + (dev.raw_pre_eol_info || "SMART") : "NVMe " + (dev.raw_pre_eol_info || "0x00"))
+          : "待授权";
+        if (dev.smart_available) {
+          const sparePart = dev.available_spare != null ? "备用块 " + dev.available_spare + "%" : "";
+          const tempPart = dev.temp_c > 0 ? "温度 " + dev.temp_c.toFixed(0) + " °C" : "";
+          const joined = [sparePart, tempPart].filter(Boolean).join(" · ");
+          els.statEolSub.textContent = joined || (dev.health && dev.health.level_label) || "正常";
+        } else {
+          els.statEolSub.textContent = "需开启 privileged: true 读取 SMART";
+        }
 
-      if (els.statTierBadge) {
-        els.statTierBadge.textContent = worstTyp > 0 ? "最高 " + typShort(worstTyp) : "无读数";
-      }
-      if (els.statTierBody) {
-        els.statTierBody.innerHTML =
-          '<div class="dev-bars">' +
-            '<div class="bar-row"><span class="lab">高速缓存 (A)</span><span class="bar-track"><span class="bar-fill ' + typLevel(dev.life_time_typ_a) + '" style="width:' + typWidth(dev.life_time_typ_a).toFixed(1) + '%"></span></span><span class="val">' + escapeHtml(typShort(dev.life_time_typ_a)) + "</span></div>" +
-            '<div class="bar-row"><span class="lab">主存区 (B)</span><span class="bar-track"><span class="bar-fill ' + typLevel(dev.life_time_typ_b) + '" style="width:' + typWidth(dev.life_time_typ_b).toFixed(1) + '%"></span></span><span class="val">' + escapeHtml(typShort(dev.life_time_typ_b)) + "</span></div>" +
-          "</div>";
+        if (els.statTierTitle) els.statTierTitle.textContent = "磨损与备用块状态";
+        const usedP = dev.health && dev.health.used_percent >= 0 ? dev.health.used_percent : null;
+        if (els.statTierBadge) {
+          els.statTierBadge.textContent = usedP != null
+            ? ("已用 " + usedP + "%" + (dev.temp_c > 0 ? " · " + dev.temp_c.toFixed(0) + "°C" : ""))
+            : "待授权";
+        }
+        if (els.statTierBody) {
+          if (dev.smart_available && usedP != null) {
+            const uLvl = usedP >= 95 ? "crit" : usedP >= 80 ? "warn" : "ok";
+            const uW = Math.min(100, Math.max(usedP > 0 ? 4 : 0, usedP));
+            let row2 = "";
+            if (dev.available_spare != null) {
+              const sp = Math.min(100, Math.max(0, Number(dev.available_spare)));
+              const spLvl = sp <= 10 ? "crit" : sp <= 20 ? "warn" : "ok";
+              row2 = '<div class="bar-row"><span class="lab">备用闪存块</span><span class="bar-track"><span class="bar-fill ' + spLvl + '" style="width:' + sp.toFixed(1) + '%"></span></span><span class="val">' + sp + "%</span></div>";
+            } else {
+              row2 = '<div class="bar-row"><span class="lab">累计写入</span><span class="bar-track"><span class="bar-fill ok" style="width:' + uW.toFixed(1) + '%"></span></span><span class="val">' + escapeHtml(fmtBytesTotal(dev.total_written_bytes)) + "</span></div>";
+            }
+            els.statTierBody.innerHTML =
+              '<div class="dev-bars">' +
+                '<div class="bar-row"><span class="lab">已用寿命</span><span class="bar-track"><span class="bar-fill ' + uLvl + '" style="width:' + uW.toFixed(1) + '%"></span></span><span class="val">' + usedP + "%</span></div>" +
+                row2 +
+              "</div>";
+          } else {
+            els.statTierBody.innerHTML = '<div class="empty-inline">需开启 privileged 读取 SMART 磨损</div>';
+          }
+        }
+      } else {
+        if (els.statEolTitle) els.statEolTitle.textContent = "官方预寿命状态";
+        els.statEolRaw.textContent = dev.raw_pre_eol_info ? "EOL " + dev.raw_pre_eol_info : "—";
+        if (worstTyp >= 11 && dev.pre_eol_info === 1) {
+          els.statEolSub.textContent = "固件预寿命仍报正常，但 life_time 已超上限";
+        } else {
+          els.statEolSub.textContent = dev.health && dev.health.level_label ? dev.health.level_label : "暂无结论";
+        }
+
+        if (els.statTierTitle) els.statTierTitle.textContent = "高速缓存 / 主存磨损";
+        if (els.statTierBadge) {
+          els.statTierBadge.textContent = worstTyp > 0 ? "最高 " + typShort(worstTyp) : "无读数";
+        }
+        if (els.statTierBody) {
+          els.statTierBody.innerHTML =
+            '<div class="dev-bars">' +
+              '<div class="bar-row"><span class="lab">高速缓存 (A)</span><span class="bar-track"><span class="bar-fill ' + typLevel(dev.life_time_typ_a) + '" style="width:' + typWidth(dev.life_time_typ_a).toFixed(1) + '%"></span></span><span class="val">' + escapeHtml(typShort(dev.life_time_typ_a)) + "</span></div>" +
+              '<div class="bar-row"><span class="lab">主存区 (B)</span><span class="bar-track"><span class="bar-fill ' + typLevel(dev.life_time_typ_b) + '" style="width:' + typWidth(dev.life_time_typ_b).toFixed(1) + '%"></span></span><span class="val">' + escapeHtml(typShort(dev.life_time_typ_b)) + "</span></div>" +
+            "</div>";
+        }
       }
     } else {
+      if (els.enduranceWrap) els.enduranceWrap.hidden = false;
+      if (els.smartCalibBadge) els.smartCalibBadge.hidden = true;
+      if (els.lifespanRateLabel) els.lifespanRateLabel.textContent = "长期稳定日均写入";
+      if (els.lifespanBudgetLabel) els.lifespanBudgetLabel.textContent = "理论剩余可写额度";
+      if (els.statEolTitle) els.statEolTitle.textContent = "官方预寿命状态";
+      if (els.statTierTitle) els.statTierTitle.textContent = "高速缓存 / 主存磨损";
       if (els.lifespanDevTag) els.lifespanDevTag.textContent = "未发现设备";
       if (els.lifespanRingHost) els.lifespanRingHost.innerHTML = lifespanRingSvg(null, "unknown");
       if (els.lifespanRemainTime) {
@@ -1143,7 +1315,7 @@
         els.lifespanAdjustBadge.textContent = "未检测到板载 eMMC";
         els.lifespanAdjustBadge.className = "lifespan-adj-badge unknown";
       }
-      if (els.lifespanInstantHint) els.lifespanInstantHint.textContent = "当前设备可能使用 NVMe/SATA 系统盘，请查看下方物理硬盘健康";
+      if (els.lifespanInstantHint) els.lifespanInstantHint.textContent = "当前设备可能使用独立系统盘，请查看下方物理硬盘健康";
       if (els.lifespanRateVal) els.lifespanRateVal.textContent = "—";
       if (els.lifespanInstantVs24h) els.lifespanInstantVs24h.textContent = "—";
       if (els.lifespanBudgetVal) els.lifespanBudgetVal.textContent = "—";
@@ -1307,12 +1479,13 @@
     });
 
     // 垂直时间网格线
+    const isDateAxis = unitType === "tier" || opts.xFormat === "date";
     const xTickCount = Math.min(isCompact ? 4 : 6, n);
     for (let i = 0; i < xTickCount; i++) {
       const idx = Math.round((i / Math.max(1, xTickCount - 1)) * (n - 1));
       const x = padL + (idx / Math.max(1, n - 1)) * plotW;
       gridSvg += '<line class="chart-gridline" x1="' + x.toFixed(1) + '" y1="' + padT + '" x2="' + x.toFixed(1) + '" y2="' + (padT + plotH) + '"/>';
-      const lbl = unitType === "tier" ? fmtShortDate(basePts[idx].t) : fmtClock(basePts[idx].t).slice(0, 5);
+      const lbl = isDateAxis ? fmtShortDate(basePts[idx].t) : fmtClock(basePts[idx].t).slice(0, 5);
       const anchor = i === 0 ? "start" : i === xTickCount - 1 ? "end" : "middle";
       gridSvg += '<text class="chart-tick" x="' + x.toFixed(1) + '" y="' + (H - 5) + '" text-anchor="' + anchor + '">' + escapeHtml(lbl) + "</text>";
     }
@@ -1430,7 +1603,7 @@
       });
       dots.innerHTML = dotsHtml;
 
-      const tStr = unitType === "tier" ? fmtDateTime(basePts[clamped].t) : fmtClock(basePts[clamped].t);
+      const tStr = isDateAxis ? fmtDateTime(basePts[clamped].t) : fmtClock(basePts[clamped].t);
       const html = '<div class="tt-head">' + escapeHtml(tStr || "#" + (clamped + 1)) + "</div>" + ttRows;
       if (clientX != null && clientY != null) showTooltip(clientX, clientY, html);
       else {
@@ -1571,15 +1744,19 @@
     const sel = els.dailyIoDeviceSelect;
     if (!sel) return;
     const opts = [];
+    const seen = new Set();
     (state.devices || []).forEach((d) => {
       const cleanName = d.name.replace(/（演示数据）$/, " (演示)");
-      opts.push({ value: d.name, label: "系统盘 · " + cleanName });
+      const roleSuffix = d.role ? " (" + d.role + ")" : "";
+      opts.push({ value: d.name, label: "系统盘 · " + cleanName + roleSuffix });
+      seen.add(d.name);
     });
     ((state.system && state.system.disks) || []).forEach((d) => {
       const short = (d.device || "").replace(/^\/dev\//, "");
-      if (short) {
+      if (short && !seen.has(short)) {
         const shortKind = (d.kind || "硬盘").replace("NVMe SSD", "NVMe").replace("SATA SSD", "SSD");
         opts.push({ value: short, label: shortKind + " · " + short });
+        seen.add(short);
       }
     });
     const sig = opts.map((o) => o.value).join("|");
@@ -1902,12 +2079,55 @@
   // ---------- Row 3 Left: JEDEC Type A / B 磨损趋势线（/api/history） ----------
 
   function renderWearHistoryChart(samples) {
+    const dev = getActiveDevice();
     const devName = state.currentDevice || "";
+    const isSmart = isSmartSystemDevice(dev);
+
+    if (els.wearChartTitle) {
+      els.wearChartTitle.textContent = isSmart ? "系统盘磨损百分比趋势（%）" : "JEDEC Type A / B 磨损档位趋势";
+    }
+
     if (!samples || samples.length < 2) {
-      if (els.wearChartHost) els.wearChartHost.innerHTML = '<div class="empty-inline">历史样本不足 2 条，持续运行后将自动绘制 Type A / B 磨损曲线</div>';
+      if (els.wearChartHost) {
+        els.wearChartHost.innerHTML = isSmart
+          ? '<div class="empty-inline">历史样本不足 2 条，持续运行后将自动绘制已用寿命（%）趋势曲线</div>'
+          : '<div class="empty-inline">历史样本不足 2 条，持续运行后将自动绘制 Type A / B 磨损曲线</div>';
+      }
       if (els.wearLegendHost) els.wearLegendHost.innerHTML = "";
       if (els.wearTableWrap) els.wearTableWrap.innerHTML = "";
       if (els.wearWindowBadge) els.wearWindowBadge.textContent = "等待数据";
+      return;
+    }
+
+    if (isSmart) {
+      const smartPts = samples
+        .filter((s) => s.used_percent != null && Number(s.used_percent) >= 0)
+        .map((s) => ({ t: s.time, val: Math.max(0, Math.min(100, Number(s.used_percent) || 0)) }));
+      if (smartPts.length < 2) {
+        if (els.wearChartHost) els.wearChartHost.innerHTML = '<div class="empty-inline">等待积累更多 SMART 寿命样本以绘制百分比趋势…</div>';
+        if (els.wearLegendHost) els.wearLegendHost.innerHTML = "";
+        if (els.wearTableWrap) els.wearTableWrap.innerHTML = "";
+        if (els.wearWindowBadge) els.wearWindowBadge.textContent = "等待数据";
+        return;
+      }
+      renderTimeSeriesCard({
+        key: "wear",
+        compact: false,
+        chartHost: els.wearChartHost,
+        legendHost: els.wearLegendHost,
+        tableWrap: els.wearTableWrap,
+        series: [{ name: "已用寿命 (" + devName + ")", color: "var(--cat-3)", isPrimary: true, points: smartPts }],
+        unitType: "pct",
+        xFormat: "date",
+        windowBadge: els.wearWindowBadge,
+        badgeText: "近 " + state.wearDays + " 天",
+        yFixedMax: 100,
+        thresholds: [
+          { val: 80, color: "var(--warn)", label: "80% 预警" },
+          { val: 95, color: "var(--crit)", label: "95% 高危" },
+        ],
+        ariaLabel: devName + " 系统盘已用寿命百分比趋势图",
+      });
       return;
     }
 
@@ -1951,9 +2171,10 @@
     const dev = getActiveDevice();
     if (!els.diagBody || !els.diagBadge) return;
     if (!dev) {
+      if (els.diagCardTitle) els.diagCardTitle.textContent = "当前设备健康诊断与寄存器";
       els.diagBadge.className = "status-badge unknown";
       els.diagBadge.textContent = "无设备";
-      els.diagBody.innerHTML = '<div class="empty-inline">没有检测到 eMMC 设备，请检查 /sys 挂载。</div>';
+      els.diagBody.innerHTML = '<div class="empty-inline">没有检测到板载 eMMC 或系统盘设备，请检查 /sys 挂载。</div>';
       return;
     }
 
@@ -1961,7 +2182,62 @@
     els.diagBadge.className = "status-badge " + lvl;
     els.diagBadge.innerHTML = levelIconSvg(lvl) + escapeHtml(dev.health.level_label || LEVEL_LABEL[lvl]);
 
-    const sizeGB = dev.size_bytes ? (dev.size_bytes / 1e9).toFixed(0) + " GB" : "—";
+    const sizeGB = dev.size_bytes ? (dev.size_bytes / 1e9).toFixed(dev.size_bytes < 100e9 ? 1 : 0) + " GB" : "—";
+
+    if (isSmartSystemDevice(dev)) {
+      if (els.diagCardTitle) els.diagCardTitle.textContent = "当前系统盘健康诊断与 SMART";
+      const usedP = dev.health && dev.health.used_percent >= 0 ? dev.health.used_percent : null;
+      const uLvl = usedP == null ? "unknown" : (usedP >= 95 ? "crit" : usedP >= 80 ? "warn" : "ok");
+      const sp = dev.available_spare != null ? Math.min(100, Math.max(0, Number(dev.available_spare))) : null;
+      const spLvl = sp == null ? "unknown" : (sp <= 10 ? "crit" : sp <= 20 ? "warn" : "ok");
+      const ageTxt = dev.power_on_hours > 0
+        ? fmtHoursAsAge(dev.power_on_hours) + (dev.power_on_hours >= 24 ? " (" + dev.power_on_hours.toLocaleString("en-US") + "h)" : "")
+        : "—";
+      const writtenTxt = dev.total_written_bytes > 0 ? fmtBytesTotal(dev.total_written_bytes) : "—";
+      const tempErrTxt = (dev.temp_c > 0 ? dev.temp_c.toFixed(0) + " °C" : "—") + " · " + (dev.media_errors || 0) + " 错误";
+      const modeDesc = [dev.transport_note, dev.role].filter(Boolean).join(" · ") || "系统盘";
+      const critHex = "0x" + (Number(dev.critical_warning) || 0).toString(16).padStart(2, "0");
+      const copyPayload =
+        "设备=" + dev.name + (dev.role ? "(" + dev.role + ")" : "") +
+        (dev.model ? " 型号=" + dev.model : "") +
+        " 方式=" + (dev.transport_note || dev.kind) +
+        " used=" + (usedP != null ? usedP + "%" : "N/A") +
+        (sp != null ? " spare=" + sp + "%" : "") +
+        " written=" + writtenTxt +
+        " hours=" + (dev.power_on_hours || 0) +
+        " critical_warning=" + critHex +
+        " media_errors=" + (dev.media_errors || 0) +
+        " 结论=" + (dev.health.level_label || lvl);
+
+      els.diagBody.innerHTML =
+        '<div class="diag-meta-grid">' +
+          '<div class="diag-meta-item"><span>型号</span><b>' + escapeHtml(dev.model || dev.name) + "</b></div>" +
+          '<div class="diag-meta-item"><span>容量</span><b>' + escapeHtml(sizeGB) + "</b></div>" +
+          '<div class="diag-meta-item"><span>接入形态</span><b>' + escapeHtml(modeDesc) + "</b></div>" +
+          '<div class="diag-meta-item"><span>历史累计写入</span><b>' + escapeHtml(writtenTxt) + "</b></div>" +
+          '<div class="diag-meta-item"><span>已服役时长</span><b>' + escapeHtml(ageTxt) + "</b></div>" +
+          '<div class="diag-meta-item"><span>温度 / 媒体错误</span><b>' + escapeHtml(tempErrTxt) + "</b></div>" +
+        "</div>" +
+        '<div class="dev-bars">' +
+          '<div class="bar-row"><span class="lab">已用寿命</span><span class="bar-track"><span class="bar-fill ' + uLvl + '" style="width:' + (usedP != null ? Math.min(100, Math.max(usedP > 0 ? 4 : 0, usedP)).toFixed(1) : "0") + '%"></span></span><span class="val">' + escapeHtml(usedP != null ? usedP + "%" : "—") + "</span></div>" +
+          '<div class="bar-row"><span class="lab">备用闪存块</span><span class="bar-track"><span class="bar-fill ' + spLvl + '" style="width:' + (sp != null ? sp.toFixed(1) : "0") + '%"></span></span><span class="val">' + escapeHtml(sp != null ? sp + "%" : "—") + "</span></div>" +
+        "</div>" +
+        '<div class="dev-registers">' +
+          '<div class="dev-reg-list"><span>warning <code>' + escapeHtml(critHex) + "</code></span><span>used <code>" + escapeHtml(usedP != null ? usedP + "%" : "—") + "</code></span>" + (sp != null ? "<span>spare <code>" + sp + "%</code></span>" : "") + "</div>" +
+          '<button class="copy-btn" type="button" id="copyDiagRegBtn">复制诊断</button>' +
+        "</div>" +
+        '<div class="diag-conclusion ' + lvl + '">' +
+          "<strong>" + escapeHtml(dev.health.headline) + "</strong>" +
+          (dev.health.advice ? "<span>" + escapeHtml(dev.health.advice) + "</span>" : "") +
+        "</div>" +
+        (dev.warnings && dev.warnings.length ? '<div class="dev-warn">' + dev.warnings.map((w) => "⚠ " + escapeHtml(w)).join("<br>") + "</div>" : "");
+
+      const copyBtn = document.getElementById("copyDiagRegBtn");
+      if (copyBtn) copyBtn.addEventListener("click", () => copyText(copyPayload, copyBtn));
+      return;
+    }
+
+    if (els.diagCardTitle) els.diagCardTitle.textContent = "当前设备健康诊断与寄存器";
     const rawLife = dev.raw_life_time || "—";
     const rawPre = dev.raw_pre_eol_info || "—";
     const preLabel = dev.pre_eol_info >= 0 ? (PRE_EOL_LABEL[dev.pre_eol_info] || ("值 " + rawPre)) : "不支持";
@@ -2312,6 +2588,7 @@
               '<div class="disk-name-line">' +
                 '<span class="disk-dev-name">' + escapeHtml(d.device) + "</span>" +
                 '<span class="disk-kind-tag">' + escapeHtml(kindLabel) + "</span>" +
+                (d.system_role ? '<span class="disk-sys-tag">' + escapeHtml(d.system_role) + "</span>" : "") +
                 '<span class="mini-pill">' + escapeHtml(capStr) + "</span>" +
               "</div>" +
               '<span class="disk-model-sub" title="' + escapeHtml(d.model || d.device) + '">' + escapeHtml(d.model || "未报告型号") + "</span>" +
@@ -2363,17 +2640,30 @@
 
   function renderTrendSummary(dailyStats, monthlyStats) {
     if (!els.trendSummaryPills) return;
+    const dev = getActiveDevice();
+    const isSmart = isSmartSystemDevice(dev);
     const sampled = (dailyStats || []).filter((s) => Boolean(s.level));
     const critDays = sampled.filter((s) => s.level === "crit").length;
     const warnDays = sampled.filter((s) => s.level === "warn").length;
     let maxTier = 0;
-    (dailyStats || []).forEach((s) => { if (s.life_time_typ_a > maxTier) maxTier = s.life_time_typ_a; });
-    (monthlyStats || []).forEach((s) => { if (s.life_time_typ_a > maxTier) maxTier = s.life_time_typ_a; });
+    let maxUsed = -1;
+    (dailyStats || []).forEach((s) => {
+      if (s.life_time_typ_a > maxTier) maxTier = s.life_time_typ_a;
+      if (s.used_percent != null && s.used_percent > maxUsed) maxUsed = s.used_percent;
+    });
+    (monthlyStats || []).forEach((s) => {
+      if (s.life_time_typ_a > maxTier) maxTier = s.life_time_typ_a;
+      if (s.used_percent != null && s.used_percent > maxUsed) maxUsed = s.used_percent;
+    });
+
+    const peakChip = isSmart
+      ? '<span class="mini-pill">最高已用：' + escapeHtml(maxUsed >= 0 ? maxUsed + "%" : "—") + "</span>"
+      : '<span class="mini-pill">最高档位：' + escapeHtml(maxTier > 0 ? typShort(maxTier) : "—") + "</span>";
 
     els.trendSummaryPills.innerHTML =
       '<span class="mini-pill">设备：' + escapeHtml(state.currentDevice || "—") + "</span>" +
       '<span class="mini-pill">近 90 天采样：' + sampled.length + " 天</span>" +
-      '<span class="mini-pill">最高档位：' + escapeHtml(maxTier > 0 ? typShort(maxTier) : "—") + "</span>" +
+      peakChip +
       (critDays > 0 ? '<span class="status-badge crit">' + levelIconSvg("crit") + "高危 " + critDays + " 天</span>" : "") +
       (warnDays > 0 ? '<span class="status-badge warn">' + levelIconSvg("warn") + "关注 " + warnDays + " 天</span>" : "");
   }
@@ -2424,8 +2714,11 @@
           const x = padL + col * step;
           const y = padT + row * step;
           const lvl = item.level ? safeLevel(item.level) : "none";
+          const wearSuffix = item.life_time_typ_a > 0
+            ? " · " + typShort(item.life_time_typ_a)
+            : (item.used_percent != null ? " · 已用 " + item.used_percent + "%" : "");
           const tip = item.level
-            ? item.date + " · " + (LEVEL_LABEL[lvl] || lvl) + (item.life_time_typ_a > 0 ? " · " + typShort(item.life_time_typ_a) : "")
+            ? item.date + " · " + (LEVEL_LABEL[lvl] || lvl) + wearSuffix
             : item.date + " · 无采样数据";
           svg +=
             '<rect class="heat-cell-rect" x="' + x + '" y="' + y + '" width="' + cell + '" height="' + cell + '"' +
@@ -2444,10 +2737,13 @@
       const item = slots[idx];
       if (!item) return;
       const lvl = item.level ? safeLevel(item.level) : "none";
+      const wearRow = item.life_time_typ_a > 0
+        ? '<div class="tt-row"><span class="tt-key">最高档位</span><span class="tt-val">' + escapeHtml(typShort(item.life_time_typ_a)) + "</span></div>"
+        : (item.used_percent != null ? '<div class="tt-row"><span class="tt-key">已用寿命</span><span class="tt-val">' + escapeHtml(item.used_percent + "%") + "</span></div>" : "");
       const html =
         '<div class="tt-head">' + escapeHtml(item.date) + "</div>" +
         '<div class="tt-row"><span class="tt-key">状态</span><span class="tt-val">' + escapeHtml(item.level ? (LEVEL_LABEL[lvl] || lvl) : "无采样数据") + "</span></div>" +
-        (item.life_time_typ_a > 0 ? '<div class="tt-row"><span class="tt-key">最高档位</span><span class="tt-val">' + escapeHtml(typShort(item.life_time_typ_a)) + "</span></div>" : "");
+        wearRow;
 
       rect.addEventListener("pointerenter", (e) => showTooltip(e.clientX, e.clientY, html));
       rect.addEventListener("pointermove", (e) => showTooltip(e.clientX, e.clientY, html));
@@ -2461,6 +2757,10 @@
     const host = els.monthlyChart;
     const tableWrap = els.monthlyTableWrap;
     if (!host) return;
+    const isSmart = isSmartSystemDevice(getActiveDevice());
+    if (els.monthlyChartTitle) {
+      els.monthlyChartTitle.textContent = isSmart ? "近 12 个月已用寿命月度统计（%）" : "近 12 个月磨损档位月度统计";
+    }
     if (!stats || !stats.length) {
       host.innerHTML = '<div class="empty-inline">暂无历史数据，请等待下一次扫描</div>';
       if (tableWrap) tableWrap.innerHTML = "";
@@ -2469,27 +2769,30 @@
 
     const W = 680;
     const H = 195;
-    const padL = 38;
+    const padL = isSmart ? 44 : 38;
     const padR = 54;
     const padT = 16;
     const padB = 26;
     const plotW = W - padL - padR;
     const plotH = H - padT - padB;
-    const maxVal = 11;
+    const maxVal = isSmart ? 100 : 11;
+    const ticks = isSmart ? [0, 25, 50, 80, 95] : [0, 3, 6, 9, 11];
+    const warnMark = isSmart ? 80 : 9;
+    const critMark = isSmart ? 95 : 11;
 
     let gridSvg = "";
-    [0, 3, 6, 9, 11].forEach((tick) => {
+    ticks.forEach((tick) => {
       const y = padT + plotH * (1 - tick / maxVal);
-      const isCrit = tick === 11;
-      const isWarn = tick === 9;
+      const isCrit = tick === critMark;
+      const isWarn = tick === warnMark;
       if (isCrit || isWarn) {
         const col = isCrit ? "var(--crit)" : "var(--warn)";
         gridSvg += '<line class="chart-ref-line" x1="' + padL + '" y1="' + y.toFixed(1) + '" x2="' + (W - padR) + '" y2="' + y.toFixed(1) + '" stroke="' + col + '"/>';
-        gridSvg += '<text class="chart-ref-label" x="' + (W - padR + 6) + '" y="' + (y + 3.5).toFixed(1) + '" fill="' + col + '">' + (isCrit ? "11 超限" : "9 预警") + "</text>";
+        gridSvg += '<text class="chart-ref-label" x="' + (W - padR + 6) + '" y="' + (y + 3.5).toFixed(1) + '" fill="' + col + '">' + (isSmart ? (isCrit ? "95% 高危" : "80% 预警") : (isCrit ? "11 超限" : "9 预警")) + "</text>";
       } else {
         gridSvg += '<line class="' + (tick === 0 ? "chart-axis-line" : "chart-gridline") + '" x1="' + padL + '" y1="' + y.toFixed(1) + '" x2="' + (W - padR) + '" y2="' + y.toFixed(1) + '"/>';
       }
-      gridSvg += '<text class="chart-tick" x="' + (padL - 8) + '" y="' + (y + 3.5).toFixed(1) + '" text-anchor="end">' + tick + (isCrit ? "+" : "") + "</text>";
+      gridSvg += '<text class="chart-tick" x="' + (padL - 8) + '" y="' + (y + 3.5).toFixed(1) + '" text-anchor="end">' + (isSmart ? tick + "%" : tick + (isCrit ? "+" : "")) + "</text>";
     });
 
     const slotW = plotW / stats.length;
@@ -2500,7 +2803,9 @@
       const cx = padL + slotW * (idx + 0.5);
       const bx = cx - barW / 2;
       const hasData = Boolean(s.level);
-      const v = s.life_time_typ_a != null && s.life_time_typ_a >= 0 ? s.life_time_typ_a : 0;
+      const v = isSmart
+        ? (s.used_percent != null && s.used_percent >= 0 ? s.used_percent : 0)
+        : (s.life_time_typ_a != null && s.life_time_typ_a >= 0 ? s.life_time_typ_a : 0);
       const clampedV = Math.min(v, maxVal);
       const barH = hasData ? Math.max(6, (clampedV / maxVal) * plotH) : 0;
       const by = padT + plotH - barH;
@@ -2516,9 +2821,10 @@
           " L " + (bx + barW - r).toFixed(1) + " " + by.toFixed(1) +
           " Q " + (bx + barW).toFixed(1) + " " + by.toFixed(1) + " " + (bx + barW).toFixed(1) + " " + (by + r).toFixed(1) +
           " L " + (bx + barW).toFixed(1) + " " + (padT + plotH).toFixed(1) + " Z";
-        barsSvg += '<path class="month-bar-rect" d="' + path + '" fill="' + fill + '" data-m-idx="' + idx + '" tabindex="0" aria-label="' + escapeHtml(s.month + " " + typLabel(v)) + '"></path>';
-        if (v >= 9) {
-          barsSvg += '<text class="chart-tick" x="' + cx.toFixed(1) + '" y="' + (by - 4).toFixed(1) + '" text-anchor="middle">' + v + "</text>";
+        const ariaVal = isSmart ? ("已用 " + v + "%") : typLabel(v);
+        barsSvg += '<path class="month-bar-rect" d="' + path + '" fill="' + fill + '" data-m-idx="' + idx + '" tabindex="0" aria-label="' + escapeHtml(s.month + " " + ariaVal) + '"></path>';
+        if (v >= warnMark) {
+          barsSvg += '<text class="chart-tick" x="' + cx.toFixed(1) + '" y="' + (by - 4).toFixed(1) + '" text-anchor="middle">' + (isSmart ? v + "%" : v) + "</text>";
         }
       } else {
         barsSvg += '<line x1="' + bx.toFixed(1) + '" y1="' + (padT + plotH - 1) + '" x2="' + (bx + barW).toFixed(1) + '" y2="' + (padT + plotH - 1) + '" stroke="var(--axis)" stroke-width="2" stroke-dasharray="3 2"></line>';
@@ -2530,17 +2836,18 @@
       barsSvg += '<text class="chart-tick" x="' + cx.toFixed(1) + '" y="' + (H - 6) + '" text-anchor="middle">' + escapeHtml(label) + "</text>";
     });
 
-    host.innerHTML = '<svg class="svg-chart" viewBox="0 0 ' + W + " " + H + '" role="img" aria-label="近 12 个月磨损档位统计图">' + gridSvg + barsSvg + "</svg>";
+    host.innerHTML = '<svg class="svg-chart" viewBox="0 0 ' + W + " " + H + '" role="img" aria-label="近 12 个月磨损统计图">' + gridSvg + barsSvg + "</svg>";
 
     host.querySelectorAll("[data-m-idx]").forEach((el) => {
       const idx = Number(el.getAttribute("data-m-idx"));
       const s = stats[idx];
       if (!s) return;
       const lvl = s.level ? safeLevel(s.level) : "none";
+      const valTxt = !s.level ? "—" : (isSmart ? (s.used_percent != null ? s.used_percent + "%" : "—") : typLabel(s.life_time_typ_a));
       const html =
         '<div class="tt-head">' + escapeHtml(s.month) + "</div>" +
         '<div class="tt-row"><span class="tt-key">状态</span><span class="tt-val">' + escapeHtml(s.level ? (LEVEL_LABEL[lvl] || lvl) : "无采样数据") + "</span></div>" +
-        '<div class="tt-row"><span class="tt-key">磨损档位</span><span class="tt-val">' + escapeHtml(s.level ? typLabel(s.life_time_typ_a) : "—") + "</span></div>";
+        '<div class="tt-row"><span class="tt-key">' + (isSmart ? "已用寿命" : "磨损档位") + '</span><span class="tt-val">' + escapeHtml(valTxt) + "</span></div>";
 
       el.addEventListener("pointerenter", (e) => showTooltip(e.clientX, e.clientY, html));
       el.addEventListener("pointermove", (e) => showTooltip(e.clientX, e.clientY, html));
@@ -2551,10 +2858,11 @@
 
     if (tableWrap) {
       tableWrap.innerHTML =
-        '<table class="data-table"><thead><tr><th>月份</th><th>状态</th><th>最高磨损档位</th></tr></thead><tbody>' +
+        '<table class="data-table"><thead><tr><th>月份</th><th>状态</th><th>' + (isSmart ? "最高已用寿命" : "最高磨损档位") + "</th></tr></thead><tbody>" +
         stats.map((s) => {
           const lvl = s.level ? safeLevel(s.level) : "unknown";
-          return "<tr><td>" + escapeHtml(s.month) + "</td><td>" + escapeHtml(s.level ? (LEVEL_LABEL[lvl] || lvl) : "无采样") + "</td><td>" + escapeHtml(s.level ? typLabel(s.life_time_typ_a) : "—") + "</td></tr>";
+          const valTxt = !s.level ? "—" : (isSmart ? (s.used_percent != null ? s.used_percent + "%" : "—") : typLabel(s.life_time_typ_a));
+          return "<tr><td>" + escapeHtml(s.month) + "</td><td>" + escapeHtml(s.level ? (LEVEL_LABEL[lvl] || lvl) : "无采样") + "</td><td>" + escapeHtml(valTxt) + "</td></tr>";
         }).join("") +
         "</tbody></table>";
     }
@@ -2569,7 +2877,7 @@
     els.eventList.innerHTML = events.map((ev) => {
       const lvl = safeLevel(ev.level);
       const worstTyp = Math.max(ev.life_time_typ_a || 0, ev.life_time_typ_b || 0);
-      const tierStr = worstTyp > 0 ? typShort(worstTyp) : "";
+      const tierStr = worstTyp > 0 ? typShort(worstTyp) : (ev.used_percent != null ? "已用 " + ev.used_percent + "%" : "");
       return (
         '<div class="event-row">' +
           '<span class="event-dot ' + lvl + '" aria-hidden="true"></span>' +
