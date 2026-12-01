@@ -2985,8 +2985,25 @@
           escapeHtml(item.when || "") + '</span></div>' +
           (item.source ? '<div class="mini muted">' + escapeHtml(item.source) + '</div>' : '') + '</li>').join("") ||
           '<li class="empty-inline">' + empty + "</li>";
+        const taskWrites = new Map((data.writes || []).map((row) => [row.name, row]));
+        for (const item of [...(data.recent || []), ...(data.running || []), ...(data.scheduled || [])]) {
+          if (!taskWrites.has(item.name) && taskWrites.size < 40) taskWrites.set(item.name, null);
+        }
+        const formatWrite = (value) => {
+          const p = fmtBytesParts(Number(value) || 0);
+          return escapeHtml(p.num + " " + p.unit);
+        };
+        const taskRows = Array.from(taskWrites, ([name, row]) =>
+          '<tr><th scope="row">' + escapeHtml(name) + '</th><td>' +
+          (row && row.ssd_sampled ? formatWrite(row.ssd_bytes) : "未确认") + '</td><td>' +
+          (row ? formatWrite(row.bytes) : "未采到") + "</td></tr>").join("");
+        const taskTable = '<h3>按任务统计的近 24 小时写入</h3>' +
+          (taskRows ? '<div class="table-wrap"><table><thead><tr><th scope="col">任务</th><th scope="col">所选 SSD（估算）</th>' +
+            '<th scope="col">进程写入（所有盘）</th></tr></thead><tbody>' + taskRows + '</tbody></table></div>' :
+            '<p class="empty-inline">等待任务记录或进程采样。</p>') +
+          '<p class="mini muted">同名任务合计。SSD 列只统计能关联该盘的采样，已包含在所有盘一列中。短命任务、后台写回和无法验证的挂载可能留下缺口。</p>';
         const logSource = data.log_source ? '<p class="mini muted">宿主机日志 · ' + escapeHtml(data.log_source) + '</p>' : '';
-        const html = logSource + '<div class="attribution-rankings"><section><h3>近期执行记录</h3><ul class="writers-list">' +
+        const html = taskTable + logSource + '<div class="attribution-rankings"><section><h3>近期执行记录</h3><ul class="writers-list">' +
           rows(data.recent, "未读到近期 Cron 执行记录。") + '</ul></section><section><h3>已配置的系统计划</h3><ul class="writers-list">' +
           rows(data.scheduled, "未读到系统计划配置。") + '</ul></section><section><h3>采样时运行的任务</h3><ul class="writers-list">' +
           rows(data.running, "采样时未看到正在运行的 Cron 任务。") + "</ul></section></div>";
@@ -3021,9 +3038,11 @@
           const m = Math.floor(seconds / 60) % 60;
           return (h ? h + " 小时 " : "") + (m ? m + " 分 " : "") + seconds % 60 + " 秒";
         };
-        const generated = new Date(data.generated_at);
-        const sampleTime = generated.getFullYear() > 2000
-          ? " · 最近采样 " + generated.toLocaleTimeString("zh-CN", { hour12: false }) : "";
+        // The backend encodes its local offset. Keep Cron timestamps and
+        // the sampling time on the same clock even in a remote browser.
+        const generated = String(data.generated_at || "");
+        const stamp = generated.match(/^\d{4}-\d{2}-\d{2}T(\d{2}:\d{2}:\d{2})/);
+        const sampleTime = stamp && !generated.startsWith("0001") ? " · 最近采样 " + stamp[1] : "";
         const status = (data.available
           ? "已覆盖 " + duration(data.device_seconds) + " / 24 小时 · cgroup " + duration(data.cgroup_seconds) +
             " · 进程 " + duration(data.process_seconds) + (data.note ? " · " + data.note : "")
@@ -3545,7 +3564,7 @@
       loadSystem();
       loadWriters();
       loadWriteAttribution();
-      if (now - lastCronFetch >= 15000) loadAttributionCron();
+      if (now - lastCronFetch >= 5000) loadAttributionCron();
       if (now - state.lastFetch.health >= Math.max(15000, state.refreshMs * 3)) loadHealth();
       if (now - state.lastFetch.history >= 60000) loadDeviceHistoryAndStats();
     }, state.refreshMs);

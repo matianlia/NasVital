@@ -36,10 +36,11 @@ type CronTask struct {
 }
 
 type CronSnapshot struct {
-	Recent    []CronTask `json:"recent"`
-	Scheduled []CronTask `json:"scheduled"`
-	Running   []CronTask `json:"running"`
-	LogSource string     `json:"log_source"`
+	Recent    []CronTask  `json:"recent"`
+	Scheduled []CronTask  `json:"scheduled"`
+	Running   []CronTask  `json:"running"`
+	LogSource string      `json:"log_source"`
+	Writes    []CronWrite `json:"writes"`
 }
 
 // CronInspector is a read-only, on-demand view of the host's cron metadata.

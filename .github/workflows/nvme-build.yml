@@ -21,11 +21,11 @@ jobs:
       - run: node --check web/assets/js/app.js
       - run: docker compose -f docker-compose.zspace.yml config --quiet
       - run: |
-          docker build --platform linux/amd64 --build-arg VERSION=0.3.2-nvme-live -t nasvital:nvme-write-attribution-live .
-          docker run --rm --entrypoint /bin/sh nasvital:nvme-write-attribution-live -ec 'command -v chroot'
-          docker save -o nasvital-nvme-live-amd64.tar nasvital:nvme-write-attribution-live
+          docker build --platform linux/amd64 --build-arg VERSION=0.3.2-nvme-cron -t nasvital:nvme-write-attribution-cron .
+          docker run --rm --entrypoint /bin/sh nasvital:nvme-write-attribution-cron -ec 'command -v chroot'
+          docker save -o nasvital-nvme-cron-amd64.tar nasvital:nvme-write-attribution-cron
       - uses: actions/upload-artifact@v4
         with:
-          name: nasvital-nvme-live-amd64
-          path: nasvital-nvme-live-amd64.tar
+          name: nasvital-nvme-cron-amd64
+          path: nasvital-nvme-cron-amd64.tar
           if-no-files-found: error

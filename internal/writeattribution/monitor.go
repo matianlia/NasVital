@@ -67,13 +67,14 @@ type Monitor struct {
 	device, procRoot, sysRoot, hintDir string
 	// Sample is called by a single background worker. Only the rolling results
 	// are shared with the HTTP handler.
-	previous sample
-	lastID   string
-	mu       sync.Mutex
-	history  []interval
-	active   map[string]Writer
-	at       time.Time
-	note     string
+	previous   sample
+	lastID     string
+	mu         sync.Mutex
+	history    []interval
+	active     map[string]Writer
+	at         time.Time
+	note       string
+	cronWrites cronWriteMeter
 }
 
 func New(procRoot, sysRoot, device, hintDir string) (*Monitor, error) {
@@ -96,13 +97,7 @@ func New(procRoot, sysRoot, device, hintDir string) (*Monitor, error) {
 func (m *Monitor) Sample(includeProcesses bool) {
 	now := time.Now()
 	raw, err := diskstats.ReadRaw(m.procRoot)
-	sys := m.sysRoot
-	if sys == "" {
-		sys = "/sys"
-	} else if _, err := os.Stat(sys); err != nil && sys == "/host/sys" {
-		sys = "/sys"
-	}
-	disk := filepath.Join(sys, "block", m.device)
+	disk := m.diskDirectory()
 	stat, ok := raw[m.device]
 	if err != nil || !ok || readText(filepath.Join(disk, "queue", "rotational")) != "0" ||
 		readText(filepath.Join(disk, "dev")) != stat.DeviceID {
@@ -125,16 +120,7 @@ func (m *Monitor) Sample(includeProcesses bool) {
 	current.groups, current.groupsOK = readGroups(groupsRoot, stat.DeviceID)
 	var processes []candidate
 	if includeProcesses {
-		ids := map[string]bool{stat.DeviceID: true}
-		parts, _ := os.ReadDir(disk)
-		for _, p := range parts {
-			part := filepath.Join(disk, p.Name())
-			if readText(filepath.Join(part, "partition")) != "" {
-				if id := readText(filepath.Join(part, "dev")); id != "" {
-					ids[id] = true
-				}
-			}
-		}
+		ids := partitionDeviceIDs(disk, stat.DeviceID)
 		var hints []pathHint
 		if m.hintDir != "" {
 			hints = resolveHints(readMounts(filepath.Join(proc, "1")), m.hintDir)
@@ -148,6 +134,33 @@ func (m *Monitor) Sample(includeProcesses bool) {
 		current.processOK = readable > 0
 	}
 	m.record(current, processes, "")
+}
+
+func (m *Monitor) diskDirectory() string {
+	sys := m.sysRoot
+	if sys == "" {
+		sys = "/sys"
+	} else if _, err := os.Stat(sys); err != nil && sys == "/host/sys" {
+		sys = "/sys"
+	}
+	return filepath.Join(sys, "block", m.device)
+}
+
+func partitionDeviceIDs(disk, deviceID string) map[string]bool {
+	if deviceID == "" {
+		return nil
+	}
+	ids := map[string]bool{deviceID: true}
+	parts, _ := os.ReadDir(disk)
+	for _, p := range parts {
+		part := filepath.Join(disk, p.Name())
+		if readText(filepath.Join(part, "partition")) != "" {
+			if id := readText(filepath.Join(part, "dev")); id != "" {
+				ids[id] = true
+			}
+		}
+	}
+	return ids
 }
 
 func comparable(old, cur sample) bool {

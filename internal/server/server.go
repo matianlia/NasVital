@@ -68,6 +68,7 @@ type Server struct {
 	attribution        *writeattribution.Monitor
 	cronInspector      writeattribution.CronInspector
 	lastAttributionHit atomic.Int64
+	lastCronHit        atomic.Int64
 
 	sysSampler  *health.Sampler
 	sysMu       sync.RWMutex
@@ -256,6 +257,7 @@ func (s *Server) Run() error {
 	go s.writersLoop()
 	if s.attribution != nil {
 		go s.attributionLoop()
+		go s.cronWriteLoop()
 	}
 
 	mux := http.NewServeMux()

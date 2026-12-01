@@ -50,5 +50,29 @@ func (s *Server) handleAttributionCron(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	writeJSON(w, http.StatusOK, s.cronInspector.Snapshot(s.cfg.ProcRoot))
+	s.lastCronHit.Store(time.Now().Unix())
+	out := s.cronInspector.Snapshot(s.cfg.ProcRoot)
+	if s.settings.Get().EnableProcessIO {
+		out.Writes = s.attribution.CronTaskWrites()
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) cronWriteLoop() {
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	var last time.Time
+	for {
+		now := time.Now()
+		if s.settings.Get().EnableProcessIO &&
+			(now.Unix()-s.lastCronHit.Load() <= 20 || now.Sub(last) >= 5*time.Second) {
+			s.attribution.SampleCronWrites(now)
+			last = now
+		}
+		select {
+		case <-s.stopCh:
+			return
+		case <-ticker.C:
+		}
+	}
 }

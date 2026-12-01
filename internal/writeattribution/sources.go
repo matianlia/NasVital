@@ -350,15 +350,20 @@ func readProcesses(root string, previous map[string]procCounter, ids map[string]
 }
 
 func startTime(stat string) string {
+	_, start := processIdentity(stat)
+	return start
+}
+
+func processIdentity(stat string) (parent, start string) {
 	i := strings.LastIndex(stat, ")")
 	if i < 0 {
-		return ""
+		return "", ""
 	}
 	fields := strings.Fields(stat[i+1:])
 	if len(fields) <= 19 {
-		return ""
+		return "", ""
 	}
-	return fields[19]
+	return fields[1], fields[19]
 }
 
 func processWriteBytes(raw string) (written, cancelled uint64, ok bool) {

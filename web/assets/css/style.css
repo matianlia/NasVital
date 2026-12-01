@@ -1900,6 +1900,8 @@ dialog.report-dialog::backdrop {
 .attribution-file { overflow-wrap: anywhere; }
 .attribution-cron { margin-top: 12px; border-top: 1px solid var(--line); padding-top: 12px; }
 .attribution-cron summary { cursor: pointer; font-weight: 650; }
+.attribution-cron h3 { font-size: 0.9rem; }
+.attribution-cron .table-wrap { max-height: 280px; overflow: auto; }
 .writers-sub-bar {
   display: flex;
   align-items: center;
