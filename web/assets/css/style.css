@@ -1885,6 +1885,19 @@ dialog.report-dialog::backdrop {
 
 /* 写入排行 Top 10 进程 / 容器 */
 .writers-card { display: flex; flex-direction: column; min-width: 0; }
+#writeAttribution[hidden] { display: none; }
+.attribution-panel { grid-column: 1 / -1; }
+.attribution-metrics,
+.attribution-rankings {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
+  gap: 12px;
+}
+.attribution-rankings h3 { font-size: 0.9rem; margin: 0 0 6px; }
+.attribution-rankings ul { margin: 0; padding: 0; list-style: none; }
+.attribution-rankings .writer-top { overflow-wrap: anywhere; }
+.attribution-rankings .writer-top span { white-space: nowrap; }
+.attribution-file { overflow-wrap: anywhere; }
 .writers-sub-bar {
   display: flex;
   align-items: center;

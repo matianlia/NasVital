@@ -28,19 +28,23 @@ func main() {
 	retain := flag.Duration("retain", envDurationOr("EMMCGUARD_RETAIN", 180*24*time.Hour), "历史数据保留时长")
 	minGap := flag.Duration("mingap", envDurationOr("EMMCGUARD_MINGAP", time.Hour), "同设备两次落盘最小间隔")
 	demo := flag.Bool("demo", envBoolOr("EMMCGUARD_DEMO", false), "演示模式：用虚构数据展示界面效果，不读取真实硬件（仅用于预览/开发，生产部署不要开启）")
+	attributionDisk := flag.String("attribution-disk", envOr("EMMCGUARD_ATTRIBUTION_DISK", ""), "24h write attribution SSD, e.g. nvme0n1")
+	attributionPath := flag.String("attribution-path", envOr("EMMCGUARD_ATTRIBUTION_PATH", ""), "Optional host directory used for active file hints")
 	flag.Parse()
 
 	cfg := server.Config{
-		Listen:       *listen,
-		SysRoot:      *sysRoot,
-		ProcRoot:     *procRoot,
-		DataDir:      *dataDir,
-		ScanInterval: *interval,
-		Retain:       *retain,
-		MinGap:       *minGap,
-		WebFS:        webui.Files,
-		Version:      version,
-		Demo:         *demo,
+		Listen:          *listen,
+		SysRoot:         *sysRoot,
+		ProcRoot:        *procRoot,
+		DataDir:         *dataDir,
+		ScanInterval:    *interval,
+		Retain:          *retain,
+		MinGap:          *minGap,
+		WebFS:           webui.Files,
+		Version:         version,
+		Demo:            *demo,
+		AttributionDisk: *attributionDisk,
+		AttributionPath: *attributionPath,
 	}
 
 	srv, err := server.New(cfg)

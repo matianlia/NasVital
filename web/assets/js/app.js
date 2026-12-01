@@ -2966,6 +2966,58 @@
       .catch(() => {});
   }
 
+  let lastAttributionFetch = 0;
+  let attributionReqSeq = 0;
+
+  function loadWriteAttribution() {
+    const root = document.getElementById("writeAttribution");
+    if (!root) return Promise.resolve();
+    lastAttributionFetch = Date.now();
+    const seq = ++attributionReqSeq;
+    const coverage = document.getElementById("writeAttributionCoverage");
+    const body = document.getElementById("writeAttributionBody");
+    return fetch("/api/write-attribution", { cache: "no-store" })
+      .then((r) => { if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); })
+      .then((data) => {
+        if (seq !== attributionReqSeq) return;
+        root.hidden = !data.device;
+        if (root.hidden) return;
+        document.getElementById("writeAttributionDisk").textContent = "/dev/" + data.device;
+        const hours = (seconds) => (seconds / 3600).toFixed(2) + " 小时";
+        coverage.textContent = data.available
+          ? "已覆盖 " + hours(data.device_seconds) + " / 24 小时 · cgroup " + hours(data.cgroup_seconds) +
+            " · 进程 " + hours(data.process_seconds) + (data.note ? " · " + data.note : "")
+          : data.note;
+        if (!data.available) {
+          body.replaceChildren();
+          return;
+        }
+        const amount = (n) => escapeHtml(fmtBytesTotal(Number(n) || 0));
+        const metric = (label, n) => '<div class="writer-item"><span class="mini muted">' + label + "</span><strong>" + amount(n) + "</strong></div>";
+        const rows = (writers, empty) => (writers || []).map((w) =>
+          '<li class="writer-item"><div class="writer-top"><b>' + escapeHtml(w.name) +
+          (w.group ? " · " + escapeHtml(w.group) : "") + "</b><span>" + (w.bytes ? amount(w.bytes) : "—") +
+          "</span></div>" + (w.active_files || []).map((f) =>
+            '<div class="mini muted attribution-file">' + escapeHtml(f.path) + " · " +
+            (f.verified_mount ? "设备挂载已验证" : "路径线索，物理盘未验证") + "</div>").join("") + "</li>").join("") ||
+          '<li class="empty-inline">' + empty + "</li>";
+        body.innerHTML = '<div class="attribution-metrics">' +
+          metric("设备实际写入", data.device_bytes) + metric("cgroup 已归因", data.attributed_bytes) +
+          metric("未归因（含内核 / 文件系统）", data.unattributed_bytes) + metric("cgroup 超出设备计数", data.excess_bytes) +
+          '</div><p class="mini muted">每分钟对账。未归因包含内核写回、文件系统元数据、未观测进程及采样缺口。超额单列，避免抵消缺口。</p>' +
+          '<div class="attribution-rankings"><section><h3>容器 / 服务写入</h3><ul class="writers-list">' +
+          rows(data.group_writers, "所选设备尚无可归因的 cgroup 写入。") + '</ul><p class="mini muted">其余已归因 ' +
+          amount(data.other_attributed_bytes) + '</p></section><section><h3>进程估算与近期活跃文件</h3><ul class="writers-list">' +
+          rows(data.process_writers, "暂无符合条件的进程或活跃文件。") +
+          '</ul><p class="mini muted">进程字节为估算，可能与容器重复，因此独立展示。文件路径表示最近仍以可写方式打开。</p></section></div>';
+      })
+      .catch(() => {
+        if (seq === attributionReqSeq && !root.hidden) {
+          coverage.textContent = "刷新失败，保留上次数据。";
+        }
+      });
+  }
+
   function applySettingsToUi(st) {
     if (!st) return;
     state.settings = Object.assign({}, state.settings, st);
@@ -3424,7 +3476,7 @@
           .catch((err) => setConn("crit", "连接断开", "手动扫描失败：" + err.message))
       : loadHealth();
 
-    return Promise.all([healthPromise, loadDiskIO(), loadSystem(), loadWriters(), loadDeviceHistoryAndStats(), loadEvents()]).finally(() => {
+    return Promise.all([healthPromise, loadDiskIO(), loadSystem(), loadWriters(), loadWriteAttribution(), loadDeviceHistoryAndStats(), loadEvents()]).finally(() => {
       if (forceScan && els.scanBtn) {
         els.scanBtn.disabled = false;
         els.scanBtn.classList.remove("is-spinning");
@@ -3445,6 +3497,7 @@
       loadDiskIO();
       loadSystem();
       loadWriters();
+      if (now - lastAttributionFetch >= 60000) loadWriteAttribution();
       if (now - state.lastFetch.health >= Math.max(15000, state.refreshMs * 3)) loadHealth();
       if (now - state.lastFetch.history >= 60000) loadDeviceHistoryAndStats();
     }, state.refreshMs);

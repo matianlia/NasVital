@@ -1,0 +1,30 @@
+name: NVMe attribution tests and image
+
+on:
+  push:
+    branches: [feature/nvme-write-attribution]
+
+permissions:
+  contents: read
+
+jobs:
+  test-and-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - run: go test -race -count=1 ./...
+      - run: go vet ./...
+      - run: node --check web/assets/js/app.js
+      - run: docker compose -f docker-compose.zspace.yml config --quiet
+      - run: |
+          docker build --platform linux/amd64 --build-arg VERSION=0.3.2-nvme +            -t nasvital:nvme-write-attribution .
+          docker save -o nasvital-nvme-amd64.tar nasvital:nvme-write-attribution
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nasvital-nvme-amd64
+          path: nasvital-nvme-amd64.tar
+          if-no-files-found: error

@@ -14,6 +14,7 @@ import (
 // RawStat 是某个块设备在某一时刻的原始累计计数器值（直接来自内核，单调递增，重启后清零）。
 type RawStat struct {
 	Device          string
+	DeviceID        string // 内核块设备号 major:minor
 	ReadsCompleted  uint64 // 第 4 列：成功完成的读请求次数
 	SectorsRead     uint64 // 第 6 列：读取的扇区数（每扇区固定 512 字节）
 	WritesCompleted uint64 // 第 8 列：成功完成的写请求次数
@@ -54,6 +55,7 @@ func ReadRaw(procRoot string) (map[string]RawStat, error) {
 		}
 		out[name] = RawStat{
 			Device:          name,
+			DeviceID:        fields[0] + ":" + fields[1],
 			ReadsCompleted:  reads,
 			SectorsRead:     sectorsRead,
 			WritesCompleted: writes,

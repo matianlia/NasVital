@@ -25,20 +25,23 @@ import (
 	"emmcguard/internal/health"
 	"emmcguard/internal/iotop"
 	"emmcguard/internal/store"
+	"emmcguard/internal/writeattribution"
 )
 
 // Config 是启动服务所需的配置。
 type Config struct {
-	Listen       string        // 监听地址，如 ":5000"
-	SysRoot      string        // 挂载进容器的主机 /sys 路径，如 "/host/sys"
-	ProcRoot     string        // 挂载进容器的主机 /proc 路径，如 "/host/proc"（用于实时写入速率/IOPS 统计）
-	DataDir      string        // 历史数据落盘目录
-	ScanInterval time.Duration // 后台扫描间隔
-	Retain       time.Duration // 历史保留时长
-	MinGap       time.Duration // 同设备落盘最小间隔
-	WebFS        fs.FS         // 内嵌的前端静态文件
-	Version      string
-	Demo         bool // 演示模式：用虚构数据展示界面，不读取真实硬件（预览/开发用，生产不要开启）
+	AttributionDisk string
+	AttributionPath string
+	Listen          string        // 监听地址，如 ":5000"
+	SysRoot         string        // 挂载进容器的主机 /sys 路径，如 "/host/sys"
+	ProcRoot        string        // 挂载进容器的主机 /proc 路径，如 "/host/proc"（用于实时写入速率/IOPS 统计）
+	DataDir         string        // 历史数据落盘目录
+	ScanInterval    time.Duration // 后台扫描间隔
+	Retain          time.Duration // 历史保留时长
+	MinGap          time.Duration // 同设备落盘最小间隔
+	WebFS           fs.FS         // 内嵌的前端静态文件
+	Version         string
+	Demo            bool // 演示模式：用虚构数据展示界面，不读取真实硬件（预览/开发用，生产不要开启）
 }
 
 // Server 持有运行时状态：最近一次扫描结果的缓存，以及历史存储。
@@ -49,10 +52,10 @@ type Server struct {
 	smartDaily   *store.DiskSmartStore
 	writersDaily *store.WritersDailyStore
 	settings     *store.SettingsStore
-	mu         sync.RWMutex
-	last       []emmc.Device
-	lastErr    string
-	lastAt     time.Time
+	mu           sync.RWMutex
+	last         []emmc.Device
+	lastErr      string
+	lastAt       time.Time
 
 	// 实时写入统计（独立于上面的寿命寄存器扫描，采样频率更高）。
 	ioMu      sync.Mutex
@@ -62,6 +65,7 @@ type Server struct {
 	ioCum     map[string][]cumPoint // 设备名 -> 最近 24 小时的累计写入字节数快照（用于算 24h 总写入量/DWPD）
 
 	iotopSampler *iotop.Sampler
+	attribution  *writeattribution.Monitor
 
 	sysSampler  *health.Sampler
 	sysMu       sync.RWMutex
@@ -142,6 +146,10 @@ func New(cfg Config) (*Server, error) {
 		s.seedDemoDailyIO()
 		writersDaily.SeedDemo(time.Now())
 	} else {
+		s.attribution, err = writeattribution.New(cfg.ProcRoot, cfg.SysRoot, cfg.AttributionDisk, cfg.AttributionPath)
+		if err != nil {
+			return nil, err
+		}
 		s.sampleSystem(true)
 	}
 	s.scanOnce()
@@ -244,6 +252,9 @@ func (s *Server) Run() error {
 	go s.diskIOLoop()
 	go s.systemLoop()
 	go s.writersLoop()
+	if s.attribution != nil {
+		go s.attributionLoop()
+	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/health", s.handleHealth)
@@ -261,6 +272,7 @@ func (s *Server) Run() error {
 	mux.HandleFunc("/api/diskio", s.handleDiskIO)
 	mux.HandleFunc("/api/daily-io", s.handleDailyIO)
 	mux.HandleFunc("/api/writers", s.handleWriters)
+	mux.HandleFunc("/api/write-attribution", s.handleWriteAttribution)
 	mux.HandleFunc("/api/report", s.handleReport)
 	mux.Handle("/", s.staticHandler(http.FileServer(http.FS(s.cfg.WebFS))))
 
