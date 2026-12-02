@@ -1,0 +1,438 @@
+package writeattribution
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+const (
+	traceBucketWidth = 5 * time.Minute
+	traceBucketLimit = 48
+	traceDisplayRows = 20
+)
+
+type CronTrace struct {
+	Status        string         `json:"status"`
+	Mode          string         `json:"mode,omitempty"`
+	Since         *time.Time     `json:"since,omitempty"`
+	Bytes         uint64         `json:"bytes"`
+	SelectedBytes uint64         `json:"selected_bytes"`
+	UnmappedBytes uint64         `json:"unmapped_bytes"`
+	OmittedBytes  uint64         `json:"omitted_bytes"`
+	LostEvents    uint64         `json:"lost_events"`
+	Rows          []CronTraceRow `json:"rows,omitempty"`
+}
+
+type CronTraceRow struct {
+	Process  string    `json:"process"`
+	Parent   string    `json:"parent"`
+	Path     string    `json:"path"`
+	Device   string    `json:"device"`
+	Selected bool      `json:"selected"`
+	Bytes    uint64    `json:"bytes"`
+	Writes   uint64    `json:"writes"`
+	PID      uint32    `json:"pid"`
+	At       time.Time `json:"at"`
+}
+
+type traceKey struct {
+	process, parent, path, device string
+	selected                      bool
+}
+
+type traceBucket struct {
+	at                                       time.Time
+	rows                                     map[traceKey]CronTraceRow
+	bytes, selected, unmapped, omitted, lost uint64
+}
+
+type cronTraceMeter struct {
+	mu           sync.Mutex
+	status, mode string
+	since        time.Time
+	buckets      []traceBucket
+}
+
+func (m *cronTraceMeter) setStatus(status, mode string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if status == "running" && m.status != "running" {
+		m.since = time.Now()
+	}
+	if status == "disabled" {
+		m.since, m.buckets = time.Time{}, nil
+	}
+	m.status, m.mode = status, mode
+}
+
+func (m *cronTraceMeter) reset() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.since, m.buckets = time.Time{}, nil
+}
+
+func (m *cronTraceMeter) prune(now time.Time) {
+	cutoff := now.Add(-window)
+	for len(m.buckets) > 0 && !m.buckets[0].at.Add(traceBucketWidth).After(cutoff) {
+		m.buckets[0] = traceBucket{}
+		m.buckets = m.buckets[1:]
+	}
+}
+
+func (m *cronTraceMeter) record(now time.Time, row CronTraceRow, lost uint64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.prune(now)
+	at := now.Truncate(traceBucketWidth)
+	if n := len(m.buckets); n == 0 || !m.buckets[n-1].at.Equal(at) {
+		m.buckets = append(m.buckets, traceBucket{at: at, rows: make(map[traceKey]CronTraceRow)})
+	}
+	b := &m.buckets[len(m.buckets)-1]
+	b.lost += lost
+	if row.Bytes == 0 {
+		return
+	}
+	b.bytes += row.Bytes
+	if row.Selected {
+		b.selected += row.Bytes
+	} else {
+		b.unmapped += row.Bytes
+	}
+	key := traceKey{row.Process, row.Parent, row.Path, row.Device, row.Selected}
+	prior, exists := b.rows[key]
+	if !exists && len(b.rows) >= traceBucketLimit {
+		b.omitted += row.Bytes
+		return
+	}
+	row.At, row.Bytes, row.Writes = now, row.Bytes+prior.Bytes, prior.Writes+1
+	b.rows[key] = row
+}
+
+func (m *cronTraceMeter) snapshot(now time.Time) CronTrace {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.prune(now)
+	out := CronTrace{Status: m.status, Mode: m.mode}
+	if out.Status == "" {
+		out.Status = "starting"
+	}
+	if !m.since.IsZero() {
+		since := m.since
+		out.Since = &since
+	}
+	rows := make(map[traceKey]CronTraceRow)
+	for _, b := range m.buckets {
+		out.Bytes += b.bytes
+		out.SelectedBytes += b.selected
+		out.UnmappedBytes += b.unmapped
+		out.OmittedBytes += b.omitted
+		out.LostEvents += b.lost
+		for key, row := range b.rows {
+			row.Bytes += rows[key].Bytes
+			row.Writes += rows[key].Writes
+			rows[key] = row
+		}
+	}
+	for _, row := range rows {
+		out.Rows = append(out.Rows, row)
+	}
+	sort.Slice(out.Rows, func(i, j int) bool {
+		a, b := out.Rows[i], out.Rows[j]
+		if a.Selected != b.Selected {
+			return a.Selected
+		}
+		if a.Bytes != b.Bytes {
+			return a.Bytes > b.Bytes
+		}
+		if !a.At.Equal(b.At) {
+			return a.At.After(b.At)
+		}
+		return a.Path < b.Path
+	})
+	if len(out.Rows) > traceDisplayRows {
+		for _, row := range out.Rows[traceDisplayRows:] {
+			out.OmittedBytes += row.Bytes
+		}
+		out.Rows = out.Rows[:traceDisplayRows]
+	}
+	return out
+}
+
+type cronTraceTargets struct {
+	groups    []string
+	groupInfo []os.FileInfo
+	ids       map[string]bool
+	diskID    string
+}
+
+func (m *Monitor) traceTargets() cronTraceTargets {
+	disk := m.diskDirectory()
+	deviceID := readText(filepath.Join(disk, "dev"))
+	root := filepath.Join(attributionProcRoot(m.procRoot), "1", "root", "sys", "fs", "cgroup")
+	targets := cronTraceTargets{ids: physicalDiskIDs(disk, deviceID), diskID: deviceID + ":" + readText(filepath.Join(disk, "diskseq"))}
+	if _, err := os.Stat(filepath.Join(root, "cgroup.controllers")); err != nil {
+		return targets
+	}
+	for _, group := range findCronGroups(root) {
+		_ = filepath.WalkDir(group, func(dir string, entry fs.DirEntry, err error) error {
+			if err != nil || !entry.IsDir() {
+				return nil
+			}
+			if info, err := entry.Info(); err == nil {
+				targets.groups = append(targets.groups, dir)
+				targets.groupInfo = append(targets.groupInfo, info)
+			}
+			return nil
+		})
+	}
+	return targets
+}
+
+func (t cronTraceTargets) equal(other cronTraceTargets) bool {
+	if t.diskID != other.diskID || len(t.groups) != len(other.groups) || len(t.ids) != len(other.ids) {
+		return false
+	}
+	for i, group := range t.groups {
+		if group != other.groups[i] || !os.SameFile(t.groupInfo[i], other.groupInfo[i]) {
+			return false
+		}
+	}
+	for id := range t.ids {
+		if !other.ids[id] {
+			return false
+		}
+	}
+	return true
+}
+
+// RunCronTrace supervises an optional collector independently of HTTP requests.
+// A failed probe leaves both the existing counters and process sampling usable.
+func (m *Monitor) RunCronTrace(stop <-chan struct{}, enabled func() bool) {
+	ticker := time.NewTicker(2 * time.Second)
+	defer ticker.Stop()
+	var current cronTraceTargets
+	var done <-chan struct{}
+	var cancel context.CancelFunc
+	var lastCheck time.Time
+	stopCollector := func() {
+		if done != nil {
+			cancel()
+			<-done
+			done = nil
+		}
+	}
+	defer stopCollector()
+	for {
+		if !enabled() {
+			stopCollector()
+			m.cronTrace.setStatus("disabled", "")
+			lastCheck = time.Time{}
+		} else if time.Since(lastCheck) >= 15*time.Second {
+			lastCheck = time.Now()
+			select {
+			case <-done:
+				done = nil
+			default:
+			}
+			targets := m.traceTargets()
+			if !current.equal(targets) {
+				stopCollector()
+				if current.diskID != targets.diskID {
+					m.cronTrace.reset()
+				}
+				current = targets
+			}
+			if done == nil {
+				switch {
+				case len(current.ids) == 0:
+					m.cronTrace.setStatus("no_disk", "")
+				case len(current.groups) == 0:
+					m.cronTrace.setStatus("no_group", "")
+				default:
+					bin, err := exec.LookPath("bpftrace")
+					if err != nil {
+						m.cronTrace.setStatus("missing_tool", "")
+						break
+					}
+					ctx, stopRun := context.WithCancel(context.Background())
+					cancel = stopRun
+					finished := make(chan struct{})
+					done = finished
+					go func() {
+						defer close(finished)
+						defer stopRun()
+						m.cronTrace.collect(ctx, bin, targets)
+					}()
+				}
+			}
+		}
+		select {
+		case <-stop:
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+func (m *Monitor) CronTrace() CronTrace {
+	return m.cronTrace.snapshot(time.Now())
+}
+
+func (m *cronTraceMeter) collect(ctx context.Context, bin string, targets cronTraceTargets) {
+	m.setStatus("starting", "")
+	if !m.run(ctx, bin, targets, true, nil) && ctx.Err() == nil {
+		m.run(ctx, bin, targets, false, nil)
+	}
+	if ctx.Err() == nil {
+		m.setStatus("unavailable", "")
+	}
+}
+
+func (m *cronTraceMeter) run(ctx context.Context, bin string, targets cronTraceTargets, fullPath bool, stderr io.Writer) bool {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bin, "-B", "line", "-f", "json", "-e", cronTraceProgram(targets.groups, fullPath))
+	cmd.Stderr = stderr
+	out, err := cmd.StdoutPipe()
+	if err != nil || cmd.Start() != nil {
+		return false
+	}
+	watchdog := time.AfterFunc(30*time.Second, cancel)
+	defer watchdog.Stop()
+	ready := false
+	mode := "filename"
+	if fullPath {
+		mode = "path"
+	}
+	scanner := bufio.NewScanner(out)
+	for scanner.Scan() {
+		kind, payload, lost := decodeTraceLine(scanner.Bytes())
+		switch kind {
+		case "ready":
+			watchdog.Reset(30 * time.Second)
+			if !ready {
+				ready = true
+				m.setStatus("running", mode)
+			}
+		case "lost":
+			m.record(time.Now(), CronTraceRow{}, lost)
+		case "write":
+			row, ok := parseTraceWrite(payload, targets.ids)
+			if ok {
+				m.record(time.Now(), row, 0)
+			} else {
+				m.record(time.Now(), CronTraceRow{}, 1)
+			}
+		}
+	}
+	cancel()
+	_ = cmd.Wait()
+	return ready
+}
+
+func decodeTraceLine(line []byte) (kind, payload string, lost uint64) {
+	var msg struct {
+		Type string          `json:"type"`
+		Data json.RawMessage `json:"data"`
+	}
+	if json.Unmarshal(line, &msg) != nil {
+		return "", "", 0
+	}
+	switch msg.Type {
+	case "printf":
+		if json.Unmarshal(msg.Data, &payload) != nil {
+			break
+		}
+		if payload == "ready\n" {
+			return "ready", "", 0
+		}
+		if value, ok := strings.CutPrefix(strings.TrimSuffix(payload, "\n"), "write\t"); ok {
+			return "write", value, 0
+		}
+	case "lost_events":
+		if json.Unmarshal(msg.Data, &lost) == nil {
+			return "lost", "", lost
+		}
+		var data struct {
+			Events uint64 `json:"events"`
+		}
+		if json.Unmarshal(msg.Data, &data) == nil && data.Events > 0 {
+			return "lost", "", data.Events
+		}
+		return "lost", "", 1
+	}
+	return "", "", 0
+}
+
+func parseTraceWrite(payload string, targetIDs map[string]bool) (CronTraceRow, bool) {
+	fields := strings.SplitN(payload, "\t", 7)
+	if len(fields) != 7 {
+		return CronTraceRow{}, false
+	}
+	pid, pidErr := strconv.ParseUint(fields[0], 10, 32)
+	bytes, bytesErr := strconv.ParseUint(fields[1], 10, 64)
+	dev, devErr := strconv.ParseUint(fields[2], 10, 32)
+	if pidErr != nil || bytesErr != nil || devErr != nil || bytes == 0 || pid == 0 {
+		return CronTraceRow{}, false
+	}
+	id := fmt.Sprintf("%d:%d", dev>>20, dev&((1<<20)-1))
+	file := fields[6]
+	if file == "" {
+		file = fields[5]
+	}
+	return CronTraceRow{Process: fields[3], Parent: fields[4], Path: redactPath(file), Device: id,
+		Selected: dev != 0 && targetIDs[id], PID: uint32(pid), Bytes: bytes}, true
+}
+
+func cronTraceProgram(groups []string, fullPath bool) string {
+	filters := make([]string, len(groups))
+	for i, group := range groups {
+		filters[i] = "cgroup == cgroupid(" + strconv.Quote(group) + ")"
+	}
+	filter := strings.Join(filters, " || ")
+	var b strings.Builder
+	b.WriteString(`config = { print_maps_on_exit = false; }
+interval:5s { printf("ready\n"); }
+`)
+	if fullPath {
+		// bpf_d_path is allowed on security_file_permission, but not on vfs_write.
+		// Remember the path only when the hook is part of the current write.
+		fmt.Fprintf(&b, `fentry:vfs_write /%[1]s/ { @file[tid] = (uint64)args.file; }
+fentry:security_file_permission /(%[1]s) && (args.mask & 2) && @file[tid] == (uint64)args.file/ {
+  @path[tid] = path(&args.file.f_path, 512);
+}
+`, filter)
+	}
+	fmt.Fprintf(&b, `fexit:vfs_write /%s/ {
+  $file = args.file;
+  if ((int64)retval > 0 && ($file.f_inode.i_mode & 61440) == 32768) {
+    $sb = $file.f_inode.i_sb;
+    $dev = (uint32)0;
+    if ($sb.s_bdev != 0 && $sb.s_magic != 0x9123683e) { $dev = $sb.s_bdev.bd_dev; }
+    $name = str($file.f_path.dentry.d_name.name, 256);
+`, filter)
+	pathArg := `""`
+	if fullPath {
+		pathArg = `@path[tid]`
+	}
+	fmt.Fprintf(&b, `    printf("write\t%%u\t%%llu\t%%u\t%%s\t%%s\t%%s\t%%s\n", pid, (uint64)retval, $dev, comm, pcomm, $name, %s);
+  }
+`, pathArg)
+	if fullPath {
+		b.WriteString("  delete(@file, tid);\n  if (has_key(@path, tid)) { delete(@path, tid); }\n")
+	}
+	b.WriteString("}\n")
+	return b.String()
+}

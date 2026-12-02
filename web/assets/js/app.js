@@ -3020,6 +3020,34 @@
       });
   }
 
+  function renderCronTrace(trace, formatWrite) {
+    if (!trace) return "";
+    const statuses = {
+      starting: "正在启动写入事件采集。",
+      disabled: "进程采集已关闭。",
+      running: trace.mode === "filename" ? "采集中，当前内核只能提供文件名。" : "采集中。",
+      no_disk: "等待可验证的物理 SSD。",
+      no_group: "未找到可读取的宿主机 Cron 服务组（cgroup v2）。",
+      missing_tool: "当前镜像没有 bpftrace。",
+      unavailable: "无法挂载写入探针。请检查宿主机 BTF、eBPF 权限和内核支持。",
+    };
+    const when = (value) => value ? new Date(value).toLocaleString() : "—";
+    const rows = (trace.rows || []).map((row) => '<tr><td>' + escapeHtml(row.process) +
+      '<div class="mini muted">父进程 ' + escapeHtml(row.parent || "—") + ' · 最近 PID ' + escapeHtml(String(row.pid)) + '</div></td><td>' +
+      escapeHtml(row.path || "路径未取得") + '</td><td>' + formatWrite(row.bytes) + ' / ' + escapeHtml(String(row.writes)) + ' 次</td><td>' +
+      (row.selected ? "关联所选 SSD" : "未关联所选 SSD") + (row.device !== "0:0" ? ' · ' + escapeHtml(row.device) : '') +
+      '</td><td>' + escapeHtml(when(row.at)) + '</td></tr>').join("");
+    const totals = trace.bytes ? '<p class="mini">应用写入 ' + formatWrite(trace.bytes) +
+      ' · 关联所选 SSD ' + formatWrite(trace.selected_bytes) + ' · 未关联所选 SSD ' + formatWrite(trace.unmapped_bytes) + '</p>' : '';
+    const gaps = (trace.lost_events || trace.omitted_bytes) ? '<p class="mini muted">丢失或无法解析的事件 ' +
+      escapeHtml(String(trace.lost_events || 0)) + ' 条 · 未展示的文件明细 ' + formatWrite(trace.omitted_bytes) + '</p>' : '';
+    return '<section><h3>Cron 实时文件写入</h3><p class="mini muted">' +
+      escapeHtml(statuses[trace.status] || "状态未知。") + (trace.since ? ' 本次启动于 ' + escapeHtml(when(trace.since)) : '') + '</p>' + totals + gaps +
+      (rows ? '<div class="table-wrap"><table class="data-table"><thead><tr><th scope="col">进程</th><th scope="col">文件</th>' +
+        '<th scope="col">写入 / 次数</th><th scope="col">设备关联</th><th scope="col">最近记录</th></tr></thead><tbody>' + rows + '</tbody></table></div>' : '') +
+      '<p class="mini muted">最多保留近 24 小时的内存记录。这里统计应用写入文件时返回的字节，不计入上方物理盘总量。缓存回写、多盘文件系统以及未覆盖的写入方式会留下差异。</p></section>';
+  }
+
   function loadAttributionCron() {
     if (!cronDetails || !cronDetails.open) return Promise.resolve();
     if (cronPending) return cronPending;
@@ -3053,7 +3081,7 @@
             '<p class="empty-inline">等待任务记录或进程采样。</p>') +
           '<p class="mini muted">同名任务合计。SSD 列只统计能关联该盘的采样，已包含在所有盘一列中。短命任务、后台写回和无法验证的挂载可能留下缺口。</p>';
         const logSource = data.log_source ? '<p class="mini muted">宿主机日志 · ' + escapeHtml(data.log_source) + '</p>' : '';
-        const html = taskTable + logSource + '<div class="attribution-rankings"><section><h3>近期执行记录</h3><ul class="writers-list">' +
+        const html = renderCronTrace(data.trace, formatWrite) + taskTable + logSource + '<div class="attribution-rankings"><section><h3>近期执行记录</h3><ul class="writers-list">' +
           rows(data.recent, "未读到近期 Cron 执行记录。") + '</ul></section><section><h3>已配置的系统计划</h3><ul class="writers-list">' +
           rows(data.scheduled, "未读到系统计划配置。") + '</ul></section><section><h3>采样时运行的任务</h3><ul class="writers-list">' +
           rows(data.running, "采样时未看到正在运行的 Cron 任务。") + "</ul></section></div>";

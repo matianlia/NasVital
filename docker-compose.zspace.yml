@@ -1,6 +1,6 @@
 services:
   nasvital:
-    image: nasvital:nvme-write-attribution-details
+    image: nasvital:nvme-cron-write-events
     container_name: NasVital
     restart: unless-stopped
     network_mode: bridge
@@ -21,5 +21,6 @@ services:
       EMMCGUARD_RETAIN: 4320h
       # Check the whole physical device name on the NAS.
       EMMCGUARD_ATTRIBUTION_DISK: nvme0n1
+      EMMCGUARD_CRON_WRITE_TRACE: "true"
       # Optional host volume path for file hints on filesystems such as ZFS.
       EMMCGUARD_ATTRIBUTION_PATH: ""

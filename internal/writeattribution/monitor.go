@@ -29,9 +29,9 @@ type Writer struct {
 }
 
 type Snapshot struct {
-	VirtualDisks []VMDisk `json:"virtual_disks,omitempty"`
-	VMNote string `json:"vm_note,omitempty"`
-	VMAt time.Time `json:"vm_at"`
+	VirtualDisks         []VMDisk  `json:"virtual_disks,omitempty"`
+	VMNote               string    `json:"vm_note,omitempty"`
+	VMAt                 time.Time `json:"vm_at"`
 	Device               string    `json:"device,omitempty"`
 	GeneratedAt          time.Time `json:"generated_at"`
 	Available            bool      `json:"available"`
@@ -78,7 +78,8 @@ type Monitor struct {
 	at         time.Time
 	note       string
 	cronWrites cronWriteMeter
-	vm vmMeter
+	cronTrace  cronTraceMeter
+	vm         vmMeter
 }
 
 func New(procRoot, sysRoot, device, hintDir string) (*Monitor, error) {

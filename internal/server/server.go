@@ -32,6 +32,7 @@ import (
 type Config struct {
 	AttributionDisk string
 	AttributionPath string
+	CronTrace       bool
 	Listen          string        // 监听地址，如 ":5000"
 	SysRoot         string        // 挂载进容器的主机 /sys 路径，如 "/host/sys"
 	ProcRoot        string        // 挂载进容器的主机 /proc 路径，如 "/host/proc"（用于实时写入速率/IOPS 统计）
@@ -258,6 +259,9 @@ func (s *Server) Run() error {
 	if s.attribution != nil {
 		go s.attributionLoop()
 		go s.cronWriteLoop()
+		if s.cfg.CronTrace {
+			go s.attribution.RunCronTrace(s.stopCh, func() bool { return s.settings.Get().EnableProcessIO })
+		}
 	}
 
 	mux := http.NewServeMux()

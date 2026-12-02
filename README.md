@@ -100,3 +100,4 @@ eMMC 芯片按 JEDEC 标准维护两个与寿命相关的 EXT_CSD 寄存器，Li
 ## 许可
 
 [MIT License](LICENSE)
+- 「Cron 实时文件写入」可在关闭网页后继续记录 `cron.service` / `crond.service` 的普通文件 `write` / `pwrite` 事件。用 `--build-arg CRON_TRACE=1` 构建镜像，设置 `EMMCGUARD_CRON_WRITE_TRACE=true`，并在面板开启进程采集。使用宿主机 PID 命名空间、cgroup v2 和具备 BTF、eBPF 挂载能力的内核。路径探针不可用时会尝试只记录文件名，面板显示采集状态。记录包含进程名、父进程名、最近 PID、逻辑写入量和可验证的设备关联。直接块设备挂载可关联到所选 SSD，多盘或间接挂载可能无法确认。`writev`、`mmap`、异步写入与刷盘等可能不经过此探针。记录只保留在内存，重启清空，丢失事件和省略明细分别显示。逻辑写入量不能与物理盘统计相加减。

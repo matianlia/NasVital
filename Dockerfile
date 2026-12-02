@@ -13,7 +13,9 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH:-amd64} GOARM=${TA
 
 FROM alpine:3.24
 ARG VERSION=0.3.2
-RUN apk add --no-cache ca-certificates tzdata smartmontools
+ARG CRON_TRACE=0
+RUN apk add --no-cache ca-certificates tzdata smartmontools \
+    && if [ "$CRON_TRACE" = 1 ]; then apk add --no-cache bpftrace; fi
 COPY --from=build /emmcguard /usr/bin/emmcguard
 ENV EMMCGUARD_LISTEN=:5000 \
     EMMCGUARD_SYSROOT=/host/sys \

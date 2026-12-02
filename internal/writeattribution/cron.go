@@ -41,6 +41,7 @@ type CronSnapshot struct {
 	Running   []CronTask  `json:"running"`
 	LogSource string      `json:"log_source"`
 	Writes    []CronWrite `json:"writes"`
+	Trace     *CronTrace  `json:"trace,omitempty"`
 }
 
 // CronInspector is a read-only, on-demand view of the host's cron metadata.

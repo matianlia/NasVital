@@ -54,6 +54,10 @@ func (s *Server) handleAttributionCron(w http.ResponseWriter, r *http.Request) {
 	out := s.cronInspector.Snapshot(s.cfg.ProcRoot)
 	if s.settings.Get().EnableProcessIO {
 		out.Writes = s.attribution.CronTaskWrites()
+		if s.cfg.CronTrace {
+			trace := s.attribution.CronTrace()
+			out.Trace = &trace
+		}
 	}
 	writeJSON(w, http.StatusOK, out)
 }
