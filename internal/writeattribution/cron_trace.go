@@ -433,7 +433,7 @@ interval:5s { printf("ready\n"); }
 		// Remember the path only when the hook is part of the current write.
 		fmt.Fprintf(&b, `fentry:vfs_write /%[1]s/ { @file[tid] = (uint64)args.file; }
 fentry:security_file_permission /(%[1]s) && (args.mask & 2) && @file[tid] == (uint64)args.file/ {
-  @path[tid] = path(&args.file.f_path, 512);
+  @path[tid] = path(args.file.f_path, 512);
 }
 `, filter)
 	}
