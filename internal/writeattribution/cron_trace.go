@@ -290,8 +290,30 @@ func (m *Monitor) CronTrace() CronTrace {
 	return m.cronTrace.snapshot(time.Now())
 }
 
+func prepareTraceFS(ctx context.Context) error {
+	const traceFS = "/sys/kernel/tracing"
+	events := filepath.Join(traceFS, "available_events")
+	if _, err := os.Stat(events); err == nil {
+		return nil
+	}
+	// Only mount in the Docker container's private mount namespace. The
+	// collector reads tracefs metadata and does not need a writable mount.
+	if _, err := os.Stat("/.dockerenv"); err != nil {
+		return fmt.Errorf("tracefs is not visible: %w", err)
+	}
+	if err := exec.CommandContext(ctx, "mount", "-t", "tracefs", "-o", "ro,nosuid,nodev,noexec", "tracefs", traceFS).Run(); err != nil {
+		return err
+	}
+	_, err := os.Stat(events)
+	return err
+}
+
 func (m *cronTraceMeter) collect(ctx context.Context, bin string, targets cronTraceTargets) {
 	m.setStatus("starting", "")
+	if err := prepareTraceFS(ctx); err != nil {
+		m.setStatus("no_tracefs", "")
+		return
+	}
 	if !m.run(ctx, bin, targets, true, nil) && ctx.Err() == nil {
 		m.run(ctx, bin, targets, false, nil)
 	}

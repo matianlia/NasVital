@@ -76,6 +76,9 @@ func TestCronTraceKernel(t *testing.T) {
 	var meter cronTraceMeter
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
+	if err := prepareTraceFS(ctx); err != nil {
+		t.Fatalf("prepare container tracefs: %v", err)
+	}
 	done := make(chan bool, 1)
 	go func() { done <- meter.run(ctx, bin, cronTraceTargets{groups: []string{cgroup}}, true, os.Stderr) }()
 	for meter.snapshot(time.Now()).Status != "running" {

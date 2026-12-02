@@ -3029,6 +3029,7 @@
       no_disk: "等待可验证的物理 SSD。",
       no_group: "未找到可读取的宿主机 Cron 服务组（cgroup v2）。",
       missing_tool: "当前镜像没有 bpftrace。",
+      no_tracefs: "容器无法读取内核探针信息（tracefs）。",
       unavailable: "无法挂载写入探针。请检查宿主机 BTF、eBPF 权限和内核支持。",
     };
     const when = (value) => value ? new Date(value).toLocaleString() : "—";
