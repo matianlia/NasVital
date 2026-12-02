@@ -21,6 +21,7 @@ const (
 	traceBucketWidth = 5 * time.Minute
 	traceBucketLimit = 48
 	traceDisplayRows = 20
+	traceFS          = "/sys/kernel/tracing"
 )
 
 type CronTrace struct {
@@ -291,7 +292,6 @@ func (m *Monitor) CronTrace() CronTrace {
 }
 
 func prepareTraceFS(ctx context.Context) error {
-	const traceFS = "/sys/kernel/tracing"
 	events := filepath.Join(traceFS, "available_events")
 	if _, err := os.Stat(events); err == nil {
 		return nil
@@ -308,24 +308,46 @@ func prepareTraceFS(ctx context.Context) error {
 	return err
 }
 
+func traceWriteFunctions() []string {
+	functions := []string{"vfs_write"}
+	f, err := os.Open(filepath.Join(traceFS, "available_filter_functions"))
+	if err != nil {
+		return functions
+	}
+	defer f.Close()
+	scanner := bufio.NewScanner(f)
+	for scanner.Scan() {
+		if first, _, _ := strings.Cut(scanner.Text(), " "); first == "vfs_writev" {
+			return append(functions, first)
+		}
+	}
+	return functions
+}
+
 func (m *cronTraceMeter) collect(ctx context.Context, bin string, targets cronTraceTargets) {
 	m.setStatus("starting", "")
 	if err := prepareTraceFS(ctx); err != nil {
 		m.setStatus("no_tracefs", "")
 		return
 	}
-	if !m.run(ctx, bin, targets, true, nil) && ctx.Err() == nil {
-		m.run(ctx, bin, targets, false, nil)
+	functions := traceWriteFunctions()
+	for _, fullPath := range []bool{true, false} {
+		if ctx.Err() != nil || m.run(ctx, bin, targets, functions, fullPath, nil) {
+			break
+		}
+		if len(functions) > 1 && (ctx.Err() != nil || m.run(ctx, bin, targets, functions[:1], fullPath, nil)) {
+			break
+		}
 	}
 	if ctx.Err() == nil {
 		m.setStatus("unavailable", "")
 	}
 }
 
-func (m *cronTraceMeter) run(ctx context.Context, bin string, targets cronTraceTargets, fullPath bool, stderr io.Writer) bool {
+func (m *cronTraceMeter) run(ctx context.Context, bin string, targets cronTraceTargets, functions []string, fullPath bool, stderr io.Writer) bool {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, bin, "-B", "line", "-f", "json", "-e", cronTraceProgram(targets.groups, fullPath))
+	cmd := exec.CommandContext(ctx, bin, "-B", "line", "-f", "json", "-e", cronTraceProgram(targets.groups, functions, fullPath))
 	cmd.Stderr = stderr
 	out, err := cmd.StdoutPipe()
 	if err != nil || cmd.Start() != nil {
@@ -418,7 +440,7 @@ func parseTraceWrite(payload string, targetIDs map[string]bool) (CronTraceRow, b
 		Selected: dev != 0 && targetIDs[id], PID: uint32(pid), Bytes: bytes}, true
 }
 
-func cronTraceProgram(groups []string, fullPath bool) string {
+func cronTraceProgram(groups, functions []string, fullPath bool) string {
 	filters := make([]string, len(groups))
 	for i, group := range groups {
 		filters[i] = "cgroup == cgroupid(" + strconv.Quote(group) + ")"
@@ -431,30 +453,38 @@ interval:5s { printf("ready\n"); }
 	if fullPath {
 		// bpf_d_path is allowed on security_file_permission, but not on vfs_write.
 		// Remember the path only when the hook is part of the current write.
-		fmt.Fprintf(&b, `fentry:vfs_write /%[1]s/ { @file[tid] = (uint64)args.file; }
-fentry:security_file_permission /(%[1]s) && (args.mask & 2) && @file[tid] == (uint64)args.file/ {
+		for _, name := range functions {
+			fmt.Fprintf(&b, "fentry:%s /%s/ { @file[tid] = (uint64)args.file; }\n", name, filter)
+		}
+		fmt.Fprintf(&b, `fentry:security_file_permission /(%s) && (args.mask & 2) && @file[tid] == (uint64)args.file/ {
   @path[tid] = path(args.file.f_path, 512);
 }
 `, filter)
 	}
-	fmt.Fprintf(&b, `fexit:vfs_write /%s/ {
+	for _, name := range functions {
+		writeExitProbe(&b, name, filter, fullPath)
+	}
+	return b.String()
+}
+
+func writeExitProbe(b *strings.Builder, name, filter string, fullPath bool) {
+	fmt.Fprintf(b, `fexit:%s /%s/ {
   $file = args.file;
   if ((int64)retval > 0 && ($file.f_inode.i_mode & 61440) == 32768) {
     $sb = $file.f_inode.i_sb;
     $dev = (uint32)0;
     if ($sb.s_bdev != 0 && $sb.s_magic != 0x9123683e) { $dev = $sb.s_bdev.bd_dev; }
     $name = str($file.f_path.dentry.d_name.name, 256);
-`, filter)
+`, name, filter)
 	pathArg := `""`
 	if fullPath {
 		pathArg = `@path[tid]`
 	}
-	fmt.Fprintf(&b, `    printf("write\t%%u\t%%llu\t%%u\t%%s\t%%s\t%%s\t%%s\n", pid, (uint64)retval, $dev, comm, pcomm, $name, %s);
+	fmt.Fprintf(b, `    printf("write\t%%u\t%%llu\t%%u\t%%s\t%%s\t%%s\t%%s\n", pid, (uint64)retval, $dev, comm, pcomm, $name, %s);
   }
 `, pathArg)
 	if fullPath {
 		b.WriteString("  delete(@file, tid);\n  if (has_key(@path, tid)) { delete(@path, tid); }\n")
 	}
 	b.WriteString("}\n")
-	return b.String()
 }

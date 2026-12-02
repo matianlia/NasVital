@@ -79,8 +79,12 @@ func TestCronTraceKernel(t *testing.T) {
 	if err := prepareTraceFS(ctx); err != nil {
 		t.Fatalf("prepare container tracefs: %v", err)
 	}
+	functions := traceWriteFunctions()
+	t.Logf("Tracing %v in %s", functions, cgroup)
 	done := make(chan bool, 1)
-	go func() { done <- meter.run(ctx, bin, cronTraceTargets{groups: []string{cgroup}}, true, os.Stderr) }()
+	go func() {
+		done <- meter.run(ctx, bin, cronTraceTargets{groups: []string{cgroup}}, functions, true, os.Stderr)
+	}()
 	for meter.snapshot(time.Now()).Status != "running" {
 		select {
 		case <-done:
@@ -91,7 +95,8 @@ func TestCronTraceKernel(t *testing.T) {
 		}
 	}
 	file := filepath.Join(t.TempDir(), "short-cron-write.txt")
-	cmd := exec.Command("/bin/sh", "-c", `printf 'cron-event' > "$1"`, "short-cron-job", file)
+	cmd := exec.Command(os.Args[0], "-test.run", "^TestCronTraceWriteHelper$")
+	cmd.Env = append(os.Environ(), "NASVITAL_TEST_WRITE_FILE="+file)
 	if err := cmd.Run(); err != nil {
 		t.Fatal(err)
 	}
@@ -106,4 +111,12 @@ func TestCronTraceKernel(t *testing.T) {
 		time.Sleep(100 * time.Millisecond)
 	}
 	t.Fatalf("the exited task's write did not reach the collector: %+v", meter.snapshot(time.Now()))
+}
+
+func TestCronTraceWriteHelper(t *testing.T) {
+	if file := os.Getenv("NASVITAL_TEST_WRITE_FILE"); file != "" {
+		if err := os.WriteFile(file, []byte("cron-event"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
