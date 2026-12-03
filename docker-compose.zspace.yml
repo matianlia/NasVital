@@ -1,6 +1,6 @@
 services:
   nasvital:
-    image: nasvital:nvme-cron-write-events
+    image: nasvital:nvme-docker-writes
     container_name: NasVital
     restart: unless-stopped
     network_mode: bridge

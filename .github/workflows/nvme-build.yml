@@ -21,15 +21,15 @@ jobs:
       - run: node --check web/assets/js/app.js
       - run: docker compose -f docker-compose.zspace.yml config --quiet
       - run: |
-          docker build --platform linux/amd64 --build-arg VERSION=0.3.2-nvme-cron-events --build-arg CRON_TRACE=1 -t nasvital:nvme-cron-write-events .
-          docker run --rm --entrypoint /bin/sh nasvital:nvme-cron-write-events -ec 'command -v chroot && bpftrace --version'
+          docker build --platform linux/amd64 --build-arg VERSION=0.3.2-nvme-docker-writes --build-arg CRON_TRACE=1 -t nasvital:nvme-docker-writes .
+          docker run --rm --entrypoint /bin/sh nasvital:nvme-docker-writes -ec 'command -v chroot && bpftrace --version'
           CGO_ENABLED=0 go test -c ./internal/writeattribution -o "$RUNNER_TEMP/cron-trace.test"
           docker run --rm --privileged --pid=host --cgroupns=host \
             -e NASVITAL_TEST_CRON_BPF=1 -v "$RUNNER_TEMP/cron-trace.test:/cron-trace.test:ro" \
-            --entrypoint /cron-trace.test nasvital:nvme-cron-write-events -test.run '^TestCronTraceKernel$' -test.v
-          docker save -o nasvital-nvme-cron-write-events-amd64.tar nasvital:nvme-cron-write-events
+            --entrypoint /cron-trace.test nasvital:nvme-docker-writes -test.run '^TestCronTraceKernel$' -test.v
+          docker save -o nasvital-nvme-docker-writes-amd64.tar nasvital:nvme-docker-writes
       - uses: actions/upload-artifact@v4
         with:
-          name: nasvital-nvme-cron-write-events-amd64
-          path: nasvital-nvme-cron-write-events-amd64.tar
+          name: nasvital-nvme-docker-writes-amd64
+          path: nasvital-nvme-docker-writes-amd64.tar
           if-no-files-found: error

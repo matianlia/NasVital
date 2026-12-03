@@ -29,23 +29,25 @@ type Writer struct {
 }
 
 type Snapshot struct {
-	VirtualDisks         []VMDisk  `json:"virtual_disks,omitempty"`
-	VMNote               string    `json:"vm_note,omitempty"`
-	VMAt                 time.Time `json:"vm_at"`
-	Device               string    `json:"device,omitempty"`
-	GeneratedAt          time.Time `json:"generated_at"`
-	Available            bool      `json:"available"`
-	Note                 string    `json:"note,omitempty"`
-	DeviceSeconds        int       `json:"device_seconds"`
-	CgroupSeconds        int       `json:"cgroup_seconds"`
-	ProcessSeconds       int       `json:"process_seconds"`
-	DeviceBytes          uint64    `json:"device_bytes"`
-	AttributedBytes      uint64    `json:"attributed_bytes"`
-	OtherAttributedBytes uint64    `json:"other_attributed_bytes"`
-	UnattributedBytes    uint64    `json:"unattributed_bytes"`
-	ExcessBytes          uint64    `json:"excess_bytes"`
-	GroupWriters         []Writer  `json:"group_writers"`
-	ProcessWriters       []Writer  `json:"process_writers"`
+	VirtualDisks         []VMDisk      `json:"virtual_disks,omitempty"`
+	VMNote               string        `json:"vm_note,omitempty"`
+	VMAt                 time.Time     `json:"vm_at"`
+	Device               string        `json:"device,omitempty"`
+	GeneratedAt          time.Time     `json:"generated_at"`
+	Available            bool          `json:"available"`
+	Note                 string        `json:"note,omitempty"`
+	DeviceSeconds        int           `json:"device_seconds"`
+	CgroupSeconds        int           `json:"cgroup_seconds"`
+	ProcessSeconds       int           `json:"process_seconds"`
+	DeviceBytes          uint64        `json:"device_bytes"`
+	AttributedBytes      uint64        `json:"attributed_bytes"`
+	OtherAttributedBytes uint64        `json:"other_attributed_bytes"`
+	UnattributedBytes    uint64        `json:"unattributed_bytes"`
+	ExcessBytes          uint64        `json:"excess_bytes"`
+	GroupWriters         []Writer      `json:"group_writers"`
+	ProcessWriters       []Writer      `json:"process_writers"`
+	DockerWrites         []DockerWrite `json:"docker_writes"`
+	DockerRecentSeconds  int           `json:"docker_recent_seconds"`
 }
 
 type sample struct {
@@ -64,22 +66,26 @@ type interval struct {
 	gap, excess         uint64
 	cgroupOK, processOK bool
 	groups, processes   map[string]Writer
+	containers          map[string]Writer
 }
 
 type Monitor struct {
 	device, procRoot, sysRoot, hintDir string
 	// Sample is called by a single background worker. Only the rolling results
 	// are shared with the HTTP handler.
-	previous   sample
-	lastID     string
-	mu         sync.Mutex
-	history    []interval
-	active     map[string]Writer
-	at         time.Time
-	note       string
-	cronWrites cronWriteMeter
-	cronTrace  cronTraceMeter
-	vm         vmMeter
+	previous            sample
+	lastID              string
+	mu                  sync.Mutex
+	history             []interval
+	active              map[string]Writer
+	at                  time.Time
+	note                string
+	cronWrites          cronWriteMeter
+	cronTrace           cronTraceMeter
+	vm                  vmMeter
+	docker              dockerNames
+	dockerRecent        map[string]Writer
+	dockerRecentSeconds int
 }
 
 func New(procRoot, sysRoot, device, hintDir string) (*Monitor, error) {
@@ -129,6 +135,7 @@ func (m *Monitor) Sample(includeProcesses bool) {
 		m.mu.Unlock()
 	}
 	current.groups, current.groupsOK = readGroups(groupsRoot, stat.DeviceID)
+	m.docker.resolve(proc, current.groups, now)
 	var processes []candidate
 	if includeProcesses {
 		ids := partitionDeviceIDs(disk, stat.DeviceID)
@@ -197,6 +204,7 @@ func (m *Monitor) record(current sample, processes []candidate, note string) {
 	defer m.mu.Unlock()
 	m.at, m.note = current.at, note
 	m.active = nil
+	m.dockerRecent, m.dockerRecentSeconds = nil, 0
 	if current.id != "" {
 		if m.lastID != "" && m.lastID != current.id {
 			m.history = nil
@@ -219,14 +227,31 @@ func (m *Monitor) record(current sample, processes []candidate, note string) {
 	}
 	if item.cgroupOK {
 		groupDeltas := make(map[string]Writer)
+		recent := make(map[string]Writer)
+		item.containers = make(map[string]Writer)
 		for key, counter := range current.groups {
 			prior, ok := old.groups[key]
-			if ok && os.SameFile(prior.file, counter.file) && counter.bytes > prior.bytes {
-				delta := counter.bytes - prior.bytes
+			if !ok || !os.SameFile(prior.file, counter.file) || counter.bytes < prior.bytes {
+				continue
+			}
+			delta := counter.bytes - prior.bytes
+			if delta > 0 {
 				item.attributed += delta
 				groupDeltas[key] = Writer{Name: counter.label, Bytes: delta}
 			}
+			if id := counter.dockerID; id != "" {
+				row := recent[id]
+				row.Bytes += delta
+				if counter.dockerName != "" {
+					row.Name = counter.dockerName
+				}
+				recent[id] = row
+				if row.Bytes > 0 {
+					item.containers[id] = row
+				}
+			}
 		}
+		m.dockerRecent, m.dockerRecentSeconds = recent, int(item.to.Sub(item.from).Seconds())
 		item.groups = limited(groupDeltas)
 	}
 	if item.processOK {
@@ -282,6 +307,7 @@ func (m *Monitor) record(current sample, processes []candidate, note string) {
 			last.groups = limited(last.groups)
 			accumulate(last.processes, item.processes)
 			last.processes = limited(last.processes)
+			accumulate(last.containers, item.containers)
 			return
 		}
 	}
@@ -326,7 +352,11 @@ func rank(rows map[string]Writer) []string {
 
 func accumulate(dst, src map[string]Writer) {
 	for key, row := range src {
-		row.Bytes += dst[key].Bytes
+		previous := dst[key]
+		row.Bytes += previous.Bytes
+		if row.Name == "" {
+			row.Name = previous.Name
+		}
 		dst[key] = row
 	}
 }
@@ -346,6 +376,7 @@ func (m *Monitor) snapshot(now time.Time, includeProcesses bool) Snapshot {
 		out.VMNote = "进程采集已关闭。"
 	}
 	groups, processes := make(map[string]Writer), make(map[string]Writer)
+	containers := make(map[string]Writer)
 	var deviceTime, cgroupTime, processTime time.Duration
 	for _, item := range m.history {
 		if item.from.Before(now.Add(-window)) {
@@ -361,6 +392,7 @@ func (m *Monitor) snapshot(now time.Time, includeProcesses bool) Snapshot {
 			cgroupTime += duration
 		}
 		accumulate(groups, item.groups)
+		accumulate(containers, item.containers)
 		if includeProcesses && item.processOK {
 			processTime += duration
 			accumulate(processes, item.processes)
@@ -382,6 +414,24 @@ func (m *Monitor) snapshot(now time.Time, includeProcesses bool) Snapshot {
 		out.OtherAttributedBytes += groups[key].Bytes
 	}
 	out.OtherAttributedBytes = out.AttributedBytes - out.OtherAttributedBytes
+	if now.Sub(m.at) <= maxInterval {
+		out.DockerRecentSeconds = m.dockerRecentSeconds
+		for id, recent := range m.dockerRecent {
+			row := containers[id]
+			if recent.Name != "" {
+				row.Name = recent.Name
+			}
+			containers[id] = row
+		}
+	}
+	for _, id := range rank(containers) {
+		row := containers[id]
+		write := DockerWrite{ID: id, Name: row.Name, Bytes: row.Bytes}
+		if recent, ok := m.dockerRecent[id]; ok && out.DockerRecentSeconds > 0 {
+			write.RecentBytes = &recent.Bytes
+		}
+		out.DockerWrites = append(out.DockerWrites, write)
+	}
 	if includeProcesses {
 		if now.Sub(m.at) <= maxInterval {
 			for key, row := range m.active {

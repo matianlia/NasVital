@@ -3159,6 +3159,19 @@
             '<div class="mini muted attribution-file">' + escapeHtml(f.path) + " · " +
             (f.verified_mount ? "设备挂载已验证" : "路径线索，物理盘未验证") + "</div>").join("") + "</li>").join("") ||
           '<li class="empty-inline">' + empty + "</li>";
+        const kbFormat = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 3 });
+        const kb = (value) => value == null ? "—" : kbFormat.format(Number(value) / 1000) + " KB";
+        const dockerRows = (data.docker_writes || []).map((row) => {
+          const id = escapeHtml(row.id.slice(0, 12));
+          return '<tr><th scope="row">' + (row.name ? escapeHtml(row.name) + '<div class="mini muted">' + id + '</div>' : '容器 ' + id) +
+            '</th><td>' + kb(row.bytes) + '</td><td>' + kb(row.recent_bytes) + '</td></tr>';
+        }).join("");
+        const dockerPanel = '<section class="attribution-cron"><h3>这块 SSD 的 Docker 容器写入</h3>' +
+          (dockerRows ? '<div class="table-wrap"><table class="data-table"><thead><tr><th scope="col">容器</th>' +
+            '<th scope="col">近 24 小时已记录</th><th scope="col">最近 ' + (data.docker_recent_seconds ? duration(data.docker_recent_seconds) : '一次采样') +
+            '新增</th></tr></thead><tbody>' + dockerRows + '</tbody></table></div>' : '<p class="empty-inline">' +
+            (data.cgroup_seconds ? '所选盘暂无可对照的 Docker 容器计数。' : '等待宿主机提供有效的 cgroup 写入计数。') + '</p>') +
+          '<p class="mini muted">1 KB = 1,000 字节。只统计这块盘的容器计数，已计入上方 cgroup 总量。— 表示最近一段没有可对照的样本。</p></section>';
         const vmRows = (data.virtual_disks || []).map((v) => {
           const source = v.source === "disk" ? "虚拟磁盘 " + escapeHtml(v.disk) : "QEMU 进程（所有盘）";
           const placement = v.on_ssd ? "镜像挂载已确认在所选 SSD" : "物理盘位置未确认";
@@ -3182,7 +3195,7 @@
           rows(data.group_writers, "所选设备尚无可归因的 cgroup 写入。") + '</ul><p class="mini muted">其余已归因 ' +
           amount(data.other_attributed_bytes) + '</p></section><section><h3>进程估算与近期活跃文件</h3><ul class="writers-list">' +
           rows(data.process_writers, "暂无符合条件的进程或活跃文件。") +
-          '</ul><p class="mini muted">进程字节为估算，可能与容器重复，因此独立展示。文件路径表示最近仍以可写方式打开。</p></section></div>' + vmPanel;
+          '</ul><p class="mini muted">进程字节为估算，可能与容器重复，因此独立展示。文件路径表示最近仍以可写方式打开。</p></section></div>' + dockerPanel + vmPanel;
         if (body.innerHTML !== html) body.innerHTML = html;
       })
       .catch(() => {

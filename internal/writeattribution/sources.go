@@ -21,9 +21,11 @@ var (
 )
 
 type groupCounter struct {
-	label string
-	bytes uint64
-	file  fs.FileInfo
+	label      string
+	bytes      uint64
+	file       fs.FileInfo
+	dockerID   string
+	dockerName string
 }
 
 // The root always stays in the residual. A Docker scope includes its descendants.
@@ -61,7 +63,7 @@ func readGroups(root, deviceID string) (map[string]groupCounter, bool) {
 				_ = f.Close()
 				if ok {
 					readable = true
-					groups[key] = groupCounter{label: label, bytes: bytes, file: meta}
+					groups[key] = groupCounter{label: label, bytes: bytes, file: meta, dockerID: dockerCgroupID(key)}
 				}
 			}
 		}
