@@ -1,0 +1,26 @@
+services:
+  nasvital:
+    image: nasvital:nvme-docker-writes-lite
+    container_name: NasVital
+    restart: unless-stopped
+    network_mode: bridge
+    pid: host
+    privileged: true
+    ports:
+      - "15688:5000"
+    volumes:
+      # Replace this path with the existing data directory from ZSpace.
+      - "/path/to/NasVital/data:/data"
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    logging:
+      driver: none
+    environment:
+      TZ: Asia/Shanghai
+      EMMCGUARD_INTERVAL: 5m
+      EMMCGUARD_RETAIN: 4320h
+      # Check the whole physical device name on the NAS.
+      EMMCGUARD_ATTRIBUTION_DISK: nvme0n1
+      EMMCGUARD_CRON_WRITE_TRACE: "false"
+      # Optional host volume path for file hints on filesystems such as ZFS.
+      EMMCGUARD_ATTRIBUTION_PATH: ""

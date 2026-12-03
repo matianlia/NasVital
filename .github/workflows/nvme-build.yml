@@ -33,3 +33,19 @@ jobs:
           name: nasvital-nvme-docker-writes-amd64
           path: nasvital-nvme-docker-writes-amd64.tar
           if-no-files-found: error
+
+  build-lite:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker compose -f docker-compose.zspace-lite.yml config --quiet
+      - run: |
+          docker build --platform linux/amd64 --build-arg VERSION=0.3.2-nvme-docker-writes-lite --build-arg CRON_TRACE=0 -t nasvital:nvme-docker-writes-lite .
+          docker run --rm --entrypoint /bin/sh nasvital:nvme-docker-writes-lite -ec 'command -v chroot; command -v smartctl; ! command -v bpftrace'
+          docker run --rm nasvital:nvme-docker-writes-lite -help
+          docker save -o nasvital-nvme-docker-writes-lite-amd64.tar nasvital:nvme-docker-writes-lite
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nasvital-nvme-docker-writes-lite-amd64
+          path: nasvital-nvme-docker-writes-lite-amd64.tar
+          if-no-files-found: error
