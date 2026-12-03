@@ -2,6 +2,7 @@ package server
 
 import (
 	"net/http"
+	"strconv"
 	"time"
 
 	"emmcguard/internal/writeattribution"
@@ -38,6 +39,31 @@ func (s *Server) handleWriteAttribution(w http.ResponseWriter, r *http.Request) 
 	}
 	s.lastAttributionHit.Store(time.Now().Unix())
 	writeJSON(w, http.StatusOK, s.attribution.Snapshot(s.settings.Get().EnableProcessIO))
+}
+
+func (s *Server) handleWriteHistory(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", http.MethodGet)
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if s.attribution == nil {
+		http.NotFound(w, r)
+		return
+	}
+	now := time.Now()
+	var selected time.Time
+	if value := r.URL.Query().Get("at"); value != "" {
+		unix, err := strconv.ParseInt(value, 10, 64)
+		if err != nil || unix <= 0 {
+			http.Error(w, "invalid window time", http.StatusBadRequest)
+			return
+		}
+		selected = time.Unix(unix, 0)
+	}
+	s.lastAttributionHit.Store(now.Unix())
+	trace := s.cfg.CronTrace && s.settings.Get().EnableProcessIO
+	writeJSON(w, http.StatusOK, s.attribution.History(now, selected, trace))
 }
 
 func (s *Server) handleAttributionCron(w http.ResponseWriter, r *http.Request) {

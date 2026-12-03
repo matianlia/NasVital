@@ -34,6 +34,7 @@ type DeviceWriteSample struct {
 	Seconds float64   `json:"seconds"`
 	Bytes   uint64    `json:"bytes"`
 	BPS     float64   `json:"bps"`
+	Writers []Writer  `json:"writers,omitempty"`
 }
 
 type Snapshot struct {
@@ -237,10 +238,11 @@ func (m *Monitor) record(current sample, processes []candidate, note string) {
 		processOK: old.processOK && current.processOK,
 	}
 	seconds := item.to.Sub(item.from).Seconds()
-	m.recentDeviceWrite = &DeviceWriteSample{
+	recentDevice := &DeviceWriteSample{
 		From: item.from, To: item.to, Seconds: seconds,
 		Bytes: item.device, BPS: float64(item.device) / seconds,
 	}
+	m.recentDeviceWrite = recentDevice
 	if item.cgroupOK {
 		groupDeltas := make(map[string]Writer)
 		recent := make(map[string]Writer)
@@ -253,7 +255,11 @@ func (m *Monitor) record(current sample, processes []candidate, note string) {
 			delta := counter.bytes - prior.bytes
 			if delta > 0 {
 				item.attributed += delta
-				groupDeltas[key] = Writer{Name: counter.label, Bytes: delta}
+				row := Writer{Name: counter.label, Bytes: delta}
+				if counter.dockerName != "" {
+					row.Name, row.Group = counter.dockerName, counter.label
+				}
+				groupDeltas[key] = row
 			}
 			if id := counter.dockerID; id != "" {
 				row := recent[id]
@@ -269,6 +275,7 @@ func (m *Monitor) record(current sample, processes []candidate, note string) {
 		}
 		m.dockerRecent, m.dockerRecentSeconds = recent, int(item.to.Sub(item.from).Seconds())
 		item.groups = limited(groupDeltas)
+		recentDevice.Writers = topWriters(item.groups, 5)
 	}
 	if item.processOK {
 		item.processes = make(map[string]Writer)
@@ -313,6 +320,7 @@ func (m *Monitor) record(current sample, processes []candidate, note string) {
 		// Coalesce foreground samples into minute buckets without cancelling
 		// positive and negative discrepancies measured in separate samples.
 		if last.to.Equal(item.from) && last.from.Truncate(time.Minute).Equal(item.from.Truncate(time.Minute)) &&
+			writeWindowStart(last.to).Equal(writeWindowStart(item.to)) &&
 			last.cgroupOK == item.cgroupOK && last.processOK == item.processOK {
 			last.to = item.to
 			last.device += item.device
@@ -372,6 +380,9 @@ func accumulate(dst, src map[string]Writer) {
 		row.Bytes += previous.Bytes
 		if row.Name == "" {
 			row.Name = previous.Name
+		}
+		if row.Group == "" && previous.Group != "" && row.Name == previous.Group {
+			row.Name, row.Group = previous.Name, previous.Group
 		}
 		dst[key] = row
 	}

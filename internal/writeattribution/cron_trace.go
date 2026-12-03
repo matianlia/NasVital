@@ -18,45 +18,67 @@ import (
 )
 
 const (
-	traceBucketWidth = 5 * time.Minute
-	traceBucketLimit = 48
-	traceDisplayRows = 20
-	traceFS          = "/sys/kernel/tracing"
+	traceBucketLimit  = 48
+	traceProcessLimit = 128
+	traceDisplayRows  = 20
+	traceFS           = "/sys/kernel/tracing"
 )
 
 type CronTrace struct {
-	Status        string         `json:"status"`
-	Mode          string         `json:"mode,omitempty"`
-	Since         *time.Time     `json:"since,omitempty"`
-	Bytes         uint64         `json:"bytes"`
-	SelectedBytes uint64         `json:"selected_bytes"`
-	UnmappedBytes uint64         `json:"unmapped_bytes"`
-	OmittedBytes  uint64         `json:"omitted_bytes"`
-	LostEvents    uint64         `json:"lost_events"`
-	Rows          []CronTraceRow `json:"rows,omitempty"`
+	Status              string             `json:"status"`
+	Mode                string             `json:"mode,omitempty"`
+	Since               *time.Time         `json:"since,omitempty"`
+	Bytes               uint64             `json:"bytes"`
+	SelectedBytes       uint64             `json:"selected_bytes"`
+	UnmappedBytes       uint64             `json:"unmapped_bytes"`
+	OmittedBytes        uint64             `json:"omitted_bytes"`
+	LostEvents          uint64             `json:"lost_events"`
+	Rows                []CronTraceRow     `json:"rows,omitempty"`
+	Processes           []CronTraceProcess `json:"processes,omitempty"`
+	ProcessOmittedBytes uint64             `json:"process_omitted_bytes"`
+}
+
+type CronTraceProcess struct {
+	Name          string    `json:"name"`
+	Executable    string    `json:"executable,omitempty"`
+	Parent        string    `json:"parent,omitempty"`
+	PID           uint32    `json:"pid"`
+	At            time.Time `json:"at"`
+	Bytes         uint64    `json:"bytes"`
+	SelectedBytes uint64    `json:"selected_bytes"`
+	OtherBytes    uint64    `json:"other_bytes"`
+	UnknownBytes  uint64    `json:"unknown_bytes"`
+	Writes        uint64    `json:"writes"`
 }
 
 type CronTraceRow struct {
-	Process  string    `json:"process"`
-	Parent   string    `json:"parent"`
-	Path     string    `json:"path"`
-	Device   string    `json:"device"`
-	Selected bool      `json:"selected"`
-	Bytes    uint64    `json:"bytes"`
-	Writes   uint64    `json:"writes"`
-	PID      uint32    `json:"pid"`
-	At       time.Time `json:"at"`
+	Process    string    `json:"process"`
+	Executable string    `json:"executable,omitempty"`
+	Parent     string    `json:"parent"`
+	Path       string    `json:"path"`
+	Device     string    `json:"device"`
+	Selected   bool      `json:"selected"`
+	Bytes      uint64    `json:"bytes"`
+	Writes     uint64    `json:"writes"`
+	PID        uint32    `json:"pid"`
+	At         time.Time `json:"at"`
 }
 
 type traceKey struct {
-	process, parent, path, device string
-	selected                      bool
+	process, executable, parent, path, device string
+	selected                                  bool
+}
+
+type traceProcessKey struct {
+	name, executable string
 }
 
 type traceBucket struct {
 	at                                       time.Time
 	rows                                     map[traceKey]CronTraceRow
 	bytes, selected, unmapped, omitted, lost uint64
+	processes                                map[traceProcessKey]CronTraceProcess
+	processOmitted                           uint64
 }
 
 type cronTraceMeter struct {
@@ -86,7 +108,7 @@ func (m *cronTraceMeter) reset() {
 
 func (m *cronTraceMeter) prune(now time.Time) {
 	cutoff := now.Add(-window)
-	for len(m.buckets) > 0 && !m.buckets[0].at.Add(traceBucketWidth).After(cutoff) {
+	for len(m.buckets) > 0 && !m.buckets[0].at.Add(writeWindowWidth).After(cutoff) {
 		m.buckets[0] = traceBucket{}
 		m.buckets = m.buckets[1:]
 	}
@@ -96,9 +118,9 @@ func (m *cronTraceMeter) record(now time.Time, row CronTraceRow, lost uint64) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.prune(now)
-	at := now.Truncate(traceBucketWidth)
+	at := now.Truncate(writeWindowWidth)
 	if n := len(m.buckets); n == 0 || !m.buckets[n-1].at.Equal(at) {
-		m.buckets = append(m.buckets, traceBucket{at: at, rows: make(map[traceKey]CronTraceRow)})
+		m.buckets = append(m.buckets, traceBucket{at: at, rows: make(map[traceKey]CronTraceRow), processes: make(map[traceProcessKey]CronTraceProcess)})
 	}
 	b := &m.buckets[len(m.buckets)-1]
 	b.lost += lost
@@ -111,17 +133,54 @@ func (m *cronTraceMeter) record(now time.Time, row CronTraceRow, lost uint64) {
 	} else {
 		b.unmapped += row.Bytes
 	}
-	key := traceKey{row.Process, row.Parent, row.Path, row.Device, row.Selected}
+	b.recordProcess(now, row)
+	key := traceKey{row.Process, row.Executable, row.Parent, row.Path, row.Device, row.Selected}
 	prior, exists := b.rows[key]
 	if !exists && len(b.rows) >= traceBucketLimit {
-		b.omitted += row.Bytes
-		return
+		var smallest traceKey
+		bytes := row.Bytes
+		for saved, previous := range b.rows {
+			if previous.Bytes < bytes {
+				smallest, bytes = saved, previous.Bytes
+			}
+		}
+		b.omitted += bytes
+		if bytes == row.Bytes {
+			return
+		}
+		delete(b.rows, smallest)
 	}
 	row.At, row.Bytes, row.Writes = now, row.Bytes+prior.Bytes, prior.Writes+1
 	b.rows[key] = row
 }
 
+func (b *traceBucket) recordProcess(now time.Time, row CronTraceRow) {
+	key := traceProcessKey{row.Process, row.Executable}
+	p, tracked := b.processes[key]
+	if !tracked && len(b.processes) >= traceProcessLimit {
+		b.processOmitted += row.Bytes
+		return
+	}
+	p.Name, p.Executable, p.Parent = row.Process, row.Executable, row.Parent
+	p.At, p.PID = now, row.PID
+	p.Bytes += row.Bytes
+	p.Writes++
+	switch {
+	case row.Selected:
+		p.SelectedBytes += row.Bytes
+	case row.Device != "" && row.Device != "0:0":
+		p.OtherBytes += row.Bytes
+	default:
+		p.UnknownBytes += row.Bytes
+	}
+	b.processes[key] = p
+}
+
 func (m *cronTraceMeter) snapshot(now time.Time) CronTrace {
+	return m.snapshotWindow(now, time.Time{})
+}
+
+func (m *cronTraceMeter) snapshotWindow(now, start time.Time) CronTrace {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.prune(now)
@@ -134,17 +193,50 @@ func (m *cronTraceMeter) snapshot(now time.Time) CronTrace {
 		out.Since = &since
 	}
 	rows := make(map[traceKey]CronTraceRow)
+	processes := make(map[traceProcessKey]CronTraceProcess)
 	for _, b := range m.buckets {
+		if !start.IsZero() && !b.at.Equal(start) {
+			continue
+		}
 		out.Bytes += b.bytes
 		out.SelectedBytes += b.selected
 		out.UnmappedBytes += b.unmapped
 		out.OmittedBytes += b.omitted
 		out.LostEvents += b.lost
+		out.ProcessOmittedBytes += b.processOmitted
+		for key, process := range b.processes {
+			old := processes[key]
+			process.Bytes += old.Bytes
+			process.Writes += old.Writes
+			process.SelectedBytes += old.SelectedBytes
+			process.OtherBytes += old.OtherBytes
+			process.UnknownBytes += old.UnknownBytes
+			processes[key] = process
+		}
 		for key, row := range b.rows {
 			row.Bytes += rows[key].Bytes
 			row.Writes += rows[key].Writes
 			rows[key] = row
 		}
+	}
+	for _, process := range processes {
+		out.Processes = append(out.Processes, process)
+	}
+	sort.Slice(out.Processes, func(i, j int) bool {
+		a, b := out.Processes[i], out.Processes[j]
+		if a.Bytes != b.Bytes {
+			return a.Bytes > b.Bytes
+		}
+		if a.Name != b.Name {
+			return a.Name < b.Name
+		}
+		return a.Executable < b.Executable
+	})
+	if len(out.Processes) > traceDisplayRows {
+		for _, process := range out.Processes[traceDisplayRows:] {
+			out.ProcessOmittedBytes += process.Bytes
+		}
+		out.Processes = out.Processes[:traceDisplayRows]
 	}
 	for _, row := range rows {
 		out.Rows = append(out.Rows, row)
@@ -421,8 +513,8 @@ func decodeTraceLine(line []byte) (kind, payload string, lost uint64) {
 }
 
 func parseTraceWrite(payload string, targetIDs map[string]bool) (CronTraceRow, bool) {
-	fields := strings.SplitN(payload, "\t", 7)
-	if len(fields) != 7 {
+	fields := strings.SplitN(payload, "\t", 8)
+	if len(fields) != 8 {
 		return CronTraceRow{}, false
 	}
 	pid, pidErr := strconv.ParseUint(fields[0], 10, 32)
@@ -432,11 +524,15 @@ func parseTraceWrite(payload string, targetIDs map[string]bool) (CronTraceRow, b
 		return CronTraceRow{}, false
 	}
 	id := fmt.Sprintf("%d:%d", dev>>20, dev&((1<<20)-1))
-	file := fields[6]
-	if file == "" {
-		file = fields[5]
+	process, executable := fields[3], fields[5]
+	if process != "" && strings.HasPrefix(executable, process) {
+		process = executable
 	}
-	return CronTraceRow{Process: fields[3], Parent: fields[4], Path: redactPath(file), Device: id,
+	file := fields[7]
+	if file == "" {
+		file = fields[6]
+	}
+	return CronTraceRow{Process: process, Executable: executable, Parent: fields[4], Path: redactPath(file), Device: id,
 		Selected: dev != 0 && targetIDs[id], PID: uint32(pid), Bytes: bytes}, true
 }
 
@@ -475,12 +571,15 @@ func writeExitProbe(b *strings.Builder, name, filter string, fullPath bool) {
     $dev = (uint32)0;
     if ($sb.s_bdev != 0 && $sb.s_magic != 0x9123683e) { $dev = $sb.s_bdev.bd_dev; }
     $name = str($file.f_path.dentry.d_name.name, 256);
+    $task = curtask;
+    $exe = (string[80])"";
+    if ($task.mm != 0 && $task.mm.exe_file != 0) { $exe = str($task.mm.exe_file.f_path.dentry.d_name.name, 80); }
 `, name, filter)
 	pathArg := `""`
 	if fullPath {
 		pathArg = `@path[tid]`
 	}
-	fmt.Fprintf(b, `    printf("write\t%%u\t%%llu\t%%u\t%%s\t%%s\t%%s\t%%s\n", pid, (uint64)retval, $dev, comm, pcomm, $name, %s);
+	fmt.Fprintf(b, `    printf("write\t%%u\t%%llu\t%%u\t%%s\t%%s\t%%s\t%%s\t%%s\n", pid, (uint64)retval, $dev, comm, pcomm, $exe, $name, %s);
   }
 `, pathArg)
 	if fullPath {

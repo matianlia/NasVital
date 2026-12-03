@@ -281,6 +281,7 @@ func (s *Server) Run() error {
 	mux.HandleFunc("/api/daily-io", s.handleDailyIO)
 	mux.HandleFunc("/api/writers", s.handleWriters)
 	mux.HandleFunc("/api/write-attribution", s.handleWriteAttribution)
+	mux.HandleFunc("/api/write-attribution/history", s.handleWriteHistory)
 	mux.HandleFunc("/api/write-attribution/cron", s.handleAttributionCron)
 	mux.HandleFunc("/api/write-attribution/cron/task", s.handleAttributionCronTask)
 	mux.HandleFunc("/api/report", s.handleReport)

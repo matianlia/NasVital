@@ -2610,12 +2610,14 @@
           (!d.available && d.note ? '<div class="disk-degrade-note">' + escapeHtml(d.note) + "</div>" : "") +
           '<div class="disk-io-footer">' +
             "<span>实时读写 · 读 " + escapeHtml(fmtBytesPerSec(d.read_bytes_per_sec || 0)) + " · 写 " + escapeHtml(fmtBytesPerSec(d.write_bytes_per_sec || 0)) +
-            (d.daily_write_avg_bytes > 0 ? " · 日均 " + escapeHtml(fmtBytesPerDay(d.daily_write_avg_bytes)) : "") + "</span>" +
+            (d.daily_write_avg_bytes > 0 ? " · 估算日均 " + escapeHtml(fmtBytesPerDay(d.daily_write_avg_bytes)) : "") + "</span>" +
             '<span class="head-tools"><span>' + escapeHtml(fmtIops(d.iops || 0)) + '</span><button class="disk-io-link-btn" type="button" data-view-disk-io="' + escapeHtml((d.device || "").replace(/^\/dev\//, "")) + '">日写入趋势</button></span>' +
           "</div>" +
+          '<p class="mini muted" data-ssd-coverage-device="' + escapeHtml((d.device || "").replace(/^\/dev\//, "")) + '"></p>' +
         "</article>"
       );
     }).join("");
+    syncPhysicalCardAttribution();
 
     grid.querySelectorAll("[data-view-disk-io]").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -2970,6 +2972,7 @@
   }
 
   let attributionPending;
+  let physicalCardAttribution;
   let lastCronFetch = 0;
   let cronPending;
   let selectedCronTask = "";
@@ -2977,6 +2980,85 @@
   let lastCronTaskFetch = 0;
   let cronTaskSequence = 0;
   const cronDetails = document.getElementById("writeAttributionCron");
+  const writeHistoryDetails = document.getElementById("writeAttributionHistory");
+  const writeWindowSelect = document.getElementById("writeAttributionWindow");
+  const writeHistoryBody = document.getElementById("writeAttributionHistoryBody");
+  let writeHistoryRequest;
+  let lastHistoryFetch = 0;
+
+  function attributionAmount(bytes) {
+    if (bytes == null) return "—";
+    const { num, unit } = fmtBytesParts(bytes);
+    return '<span title="' + escapeHtml(String(bytes)) + ' 字节">' + num + ' ' + unit + '</span>';
+  }
+
+  function attributionTime(iso, includeDate) {
+    return iso ? escapeHtml(includeDate ? iso.slice(5, 16).replace("T", " ") : iso.slice(11, 19)) : "—";
+  }
+
+  function syncPhysicalCardAttribution() {
+    for (const row of document.querySelectorAll("[data-ssd-coverage-device]")) {
+      const data = physicalCardAttribution;
+      const show = data?.available && row.dataset.ssdCoverageDevice === data.device;
+      row.hidden = !show;
+      if (show) {
+        const seconds = data.device_seconds;
+        const coverage = Math.floor(seconds / 3600) + " 小时 " + Math.floor(seconds % 3600 / 60) + " 分 " + seconds % 60 + " 秒";
+        row.innerHTML = '近 24 小时窗口实测 ' + attributionAmount(data.device_bytes) + ' · 已覆盖 ' + coverage;
+      }
+    }
+  }
+
+  function renderSSDWriterRanking(writers, empty) {
+    if (!writers || !writers.length) return '<p class="empty-inline">' + empty + '</p>';
+    const rows = writers.map((row, i) => '<tr><td>' + (i + 1) + '</td><th scope="row">' +
+      escapeHtml(row.name) + (row.group ? '<div class="mini muted">' + escapeHtml(row.group) + '</div>' : '') +
+      '</th><td>' + attributionAmount(row.bytes) + '</td></tr>').join("");
+    return '<div class="table-wrap"><table class="data-table"><thead><tr><th scope="col">排名</th>' +
+      '<th scope="col">应用、容器或宿主机服务</th><th scope="col">写入这块 SSD</th></tr></thead><tbody>' + rows + '</tbody></table></div>';
+  }
+
+  function loadWriteHistory() {
+    if (!writeHistoryDetails?.open) return;
+    const selected = writeWindowSelect.value;
+    writeHistoryRequest?.abort();
+    const request = new AbortController();
+    writeHistoryRequest = request;
+    lastHistoryFetch = Date.now();
+    const url = "/api/write-attribution/history" + (selected ? "?at=" + encodeURIComponent(selected) : "");
+    fetch(url, { cache: "no-store", signal: request.signal }).then((response) => {
+      if (!response.ok) throw new Error("HTTP " + response.status);
+      return response.json();
+    }).then((data) => {
+      const options = (data.windows || []).map((period) => {
+        const key = Math.floor(Date.parse(period.start) / 1000);
+        const { num, unit } = fmtBytesParts(period.device_bytes);
+        return '<option value="' + key + '">' + attributionTime(period.start, true) + '–' + attributionTime(period.end, false).slice(0, 5) +
+          ' · ' + num + ' ' + unit + '</option>';
+      }).join("");
+      const optionHTML = '<option value="">写入量最高的一段</option>' + options;
+      if (writeWindowSelect.innerHTML !== optionHTML) {
+        writeWindowSelect.innerHTML = optionHTML;
+        writeWindowSelect.value = Array.from(writeWindowSelect.options).some(o => o.value === selected) ? selected : "";
+      }
+      const period = data.selected;
+      const html = period ? '<p><strong>' + attributionTime(period.start, true) + '–' + attributionTime(period.end, false).slice(0, 5) +
+        ' · /dev/' + escapeHtml(data.device) + ' 整盘写入 ' + attributionAmount(period.device_bytes) + '</strong></p>' +
+        '<p class="mini muted">覆盖 ' + period.sampled_seconds + ' 秒 · 服务计数覆盖 ' + period.attributed_seconds +
+        ' 秒 · 已归到服务 ' + attributionAmount(period.attributed_bytes) + ' · 未归因 ' + attributionAmount(period.unattributed_bytes) +
+        (period.excess_bytes ? ' · 服务计数超额 ' + attributionAmount(period.excess_bytes) : '') + '</p>' +
+        renderSSDWriterRanking(data.writers, "这一段没有可归到服务的写入。") +
+        renderCronTrace(data.trace, attributionAmount, true) : '<p class="empty-inline">等待两次有效采样。</p>';
+      if (writeHistoryBody.innerHTML !== html) writeHistoryBody.innerHTML = html;
+    }).catch((error) => {
+      if (error.name !== "AbortError" && !writeHistoryBody.hasChildNodes()) writeHistoryBody.textContent = "读取写入历史失败。";
+    }).finally(() => {
+      if (writeHistoryRequest === request) writeHistoryRequest = undefined;
+    });
+  }
+
+  writeHistoryDetails?.addEventListener("toggle", loadWriteHistory);
+  writeWindowSelect?.addEventListener("change", loadWriteHistory);
 
   function loadCronTaskDetail() {
     if (!cronDetails || !cronDetails.open || !selectedCronTask) return Promise.resolve();
@@ -3023,7 +3105,7 @@
       });
   }
 
-  function renderCronTrace(trace, formatWrite) {
+  function renderCronTrace(trace, formatWrite, historical = false) {
     if (!trace) return "";
     const statuses = {
       starting: "正在启动写入事件采集。",
@@ -3036,17 +3118,25 @@
       unavailable: "无法挂载写入探针。请检查宿主机 BTF、eBPF 权限和内核支持。",
     };
     const when = (value) => value ? new Date(value).toLocaleString() : "—";
-    const rows = (trace.rows || []).map((row) => '<tr><td>' + escapeHtml(row.process) +
-      '<div class="mini muted">父进程 ' + escapeHtml(row.parent || "—") + ' · 最近 PID ' + escapeHtml(String(row.pid)) + '</div></td><td>' +
+    const rows = (trace.rows || []).map((row) => '<tr><td>' + escapeHtml(row.process) + '</td><td>' +
       escapeHtml(row.path || "路径未取得") + '</td><td>' + formatWrite(row.bytes) + ' / ' + escapeHtml(String(row.writes)) + ' 次</td><td>' +
-      (row.selected ? "关联所选 SSD" : "未关联所选 SSD") + (row.device !== "0:0" ? ' · ' + escapeHtml(row.device) : '') +
+      (row.selected ? "所选 SSD 的直接挂载" : row.device !== "0:0" ? '其他设备号 · ' + escapeHtml(row.device) : '物理盘未确认') +
       '</td><td>' + escapeHtml(when(row.at)) + '</td></tr>').join("");
+    const processes = (trace.processes || []).map((process, i) => '<tr><td>' + (i + 1) + '</td><th scope="row">' + escapeHtml(process.name) +
+      '<div class="mini muted">' + (process.executable && process.executable !== process.name ? escapeHtml(process.executable) + ' · ' : '') +
+      '父进程 ' + escapeHtml(process.parent || "—") + ' · PID ' + process.pid + '</div></th><td>' + formatWrite(process.bytes) +
+      '</td><td>' + formatWrite(process.selected_bytes) + '</td><td>' + formatWrite(process.other_bytes) + '</td><td>' +
+      formatWrite(process.unknown_bytes) + '</td><td>' + escapeHtml(when(process.at)) + '</td></tr>').join("");
     const totals = trace.bytes ? '<p class="mini">应用写入 ' + formatWrite(trace.bytes) +
       ' · 关联所选 SSD ' + formatWrite(trace.selected_bytes) + ' · 未关联所选 SSD ' + formatWrite(trace.unmapped_bytes) + '</p>' : '';
-    const gaps = (trace.lost_events || trace.omitted_bytes) ? '<p class="mini muted">丢失或无法解析的事件 ' +
-      escapeHtml(String(trace.lost_events || 0)) + ' 条 · 未展示的文件明细 ' + formatWrite(trace.omitted_bytes) + '</p>' : '';
-    return '<section><h3>Cron 实时文件写入</h3><p class="mini muted">' +
+    const gaps = (trace.lost_events || trace.omitted_bytes || trace.process_omitted_bytes) ? '<p class="mini muted">丢失或无法解析的事件 ' +
+      escapeHtml(String(trace.lost_events || 0)) + ' 条 · 未展示的文件明细 ' + formatWrite(trace.omitted_bytes) +
+      (trace.process_omitted_bytes ? ' · 未展示的进程合计 ' + formatWrite(trace.process_omitted_bytes) : '') + '</p>' : '';
+    return '<section><h3>' + (historical ? '同期 Cron 进程与文件线索' : 'Cron 实时文件写入') + '</h3><p class="mini muted">' +
       escapeHtml(statuses[trace.status] || "状态未知。") + (trace.since ? ' 本次启动于 ' + escapeHtml(when(trace.since)) : '') + '</p>' + totals + gaps +
+      (processes ? '<div class="table-wrap"><table class="data-table"><thead><tr><th scope="col">排名</th><th scope="col">进程</th>' +
+        '<th scope="col">应用写入合计</th><th scope="col">所选 SSD 挂载</th><th scope="col">其他设备号</th><th scope="col">物理盘未确认</th>' +
+        '<th scope="col">最近记录</th></tr></thead><tbody>' + processes + '</tbody></table></div>' : '') +
       (rows ? '<div class="table-wrap"><table class="data-table"><thead><tr><th scope="col">进程</th><th scope="col">文件</th>' +
         '<th scope="col">写入 / 次数</th><th scope="col">设备关联</th><th scope="col">最近记录</th></tr></thead><tbody>' + rows + '</tbody></table></div>' : '') +
       '<p class="mini muted">最多保留近 24 小时的内存记录。这里统计应用写入文件时返回的字节，不计入上方物理盘总量。缓存回写、多盘文件系统以及未覆盖的写入方式会留下差异。</p></section>';
@@ -3128,7 +3218,10 @@
       .then((r) => { if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); })
       .then((data) => {
         root.hidden = !data.device;
+        physicalCardAttribution = data;
+        syncPhysicalCardAttribution();
         if (root.hidden) return;
+        if (writeHistoryDetails?.open && !writeHistoryRequest && Date.now() - lastHistoryFetch >= 15000) loadWriteHistory();
         document.getElementById("writeAttributionDisk").textContent = "/dev/" + data.device;
         const duration = (value) => {
           const seconds = Number(value) || 0;
@@ -3150,10 +3243,7 @@
           body.replaceChildren();
           return;
         }
-        const amount = (n) => {
-          const p = fmtBytesParts(Number(n) || 0);
-          return escapeHtml(p.num + " " + p.unit);
-        };
+        const amount = attributionAmount;
         const metric = (label, n) => '<div class="writer-item"><span class="mini muted">' + label + "</span><strong>" + amount(n) + "</strong></div>";
         const recent = data.recent_device_write;
         const rate = '<div class="writer-item"><span class="mini muted">整盘实时写入速度 · /dev/' + escapeHtml(data.device) +
@@ -3168,19 +3258,17 @@
             '<div class="mini muted attribution-file">' + escapeHtml(f.path) + " · " +
             (f.verified_mount ? "设备挂载已验证" : "路径线索，物理盘未验证") + "</div>").join("") + "</li>").join("") ||
           '<li class="empty-inline">' + empty + "</li>";
-        const kbFormat = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 3 });
-        const kb = (value) => value == null ? "—" : kbFormat.format(Number(value) / 1000) + " KB";
         const dockerRows = (data.docker_writes || []).map((row) => {
           const id = escapeHtml(row.id.slice(0, 12));
           return '<tr><th scope="row">' + (row.name ? escapeHtml(row.name) + '<div class="mini muted">' + id + '</div>' : '容器 ' + id) +
-            '</th><td>' + kb(row.bytes) + '</td><td>' + kb(row.recent_bytes) + '</td></tr>';
+            '</th><td>' + amount(row.bytes) + '</td><td>' + amount(row.recent_bytes) + '</td></tr>';
         }).join("");
         const dockerPanel = '<section class="attribution-cron"><h3>这块 SSD 的 Docker 容器写入</h3>' +
           (dockerRows ? '<div class="table-wrap"><table class="data-table"><thead><tr><th scope="col">容器</th>' +
             '<th scope="col">近 24 小时已记录</th><th scope="col">最近 ' + (data.docker_recent_seconds ? duration(data.docker_recent_seconds) : '一次采样') +
             '新增</th></tr></thead><tbody>' + dockerRows + '</tbody></table></div>' : '<p class="empty-inline">' +
             (data.cgroup_seconds ? '所选盘暂无可对照的 Docker 容器计数。' : '等待宿主机提供有效的 cgroup 写入计数。') + '</p>') +
-          '<p class="mini muted">1 KB = 1,000 字节。只统计这块盘的容器计数，已计入上方 cgroup 总量。— 表示最近一段没有可对照的样本。</p></section>';
+          '<p class="mini muted">容器数据已计入上方服务总量。— 表示最近一段没有可对照的样本。</p></section>';
         const vmRows = (data.virtual_disks || []).map((v) => {
           const source = v.source === "disk" ? "虚拟磁盘 " + escapeHtml(v.disk) : "QEMU 进程（所有盘）";
           const placement = v.on_ssd ? "镜像挂载已确认在所选 SSD" : "物理盘位置未确认";
@@ -3199,9 +3287,11 @@
         const html = '<div class="attribution-metrics">' +
           rate + metric("近 24 小时设备实际写入", data.device_bytes) + metric("cgroup 已归因", data.attributed_bytes) +
           metric("未归因（含内核 / 文件系统）", data.unattributed_bytes) + metric("cgroup 超出设备计数", data.excess_bytes) +
-          '</div><p class="mini muted">每次采样对账。未归因包含内核写回、文件系统元数据、未观测进程及采样缺口。超额单列，避免抵消缺口。</p>' +
-          '<div class="attribution-rankings"><section><h3>容器 / 服务写入</h3><ul class="writers-list">' +
-          rows(data.group_writers, "所选设备尚无可归因的 cgroup 写入。") + '</ul><p class="mini muted">其余已归因 ' +
+          '</div><p class="mini muted">每次采样对账。未归因包含内核写回、文件系统元数据、未观测进程及采样缺口。</p>' +
+          '<div class="attribution-rankings"><section><h3>本次采样写入排名</h3>' +
+          renderSSDWriterRanking(recent && recent.writers, "本次采样暂无可归到服务的写入。") + '</section>' +
+          '<section><h3>近 24 小时写入排名</h3>' +
+          renderSSDWriterRanking(data.group_writers, "这块 SSD 暂无可归到服务的写入。") + '<p class="mini muted">其余已归因 ' +
           amount(data.other_attributed_bytes) + '</p></section><section><h3>进程估算与近期活跃文件</h3><ul class="writers-list">' +
           rows(data.process_writers, "暂无符合条件的进程或活跃文件。") +
           '</ul><p class="mini muted">进程字节为估算，可能与容器重复，因此独立展示。文件路径表示最近仍以可写方式打开。</p></section></div>' + dockerPanel + vmPanel;

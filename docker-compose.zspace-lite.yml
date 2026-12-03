@@ -1,6 +1,6 @@
 services:
   nasvital:
-    image: nasvital:nvme-ssd-rate-lite
+    image: nasvital:nvme-ssd-history-lite
     container_name: NasVital
     restart: unless-stopped
     network_mode: bridge

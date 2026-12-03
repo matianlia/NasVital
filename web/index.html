@@ -355,6 +355,13 @@
         </div>
         <p class="mini muted" id="writeAttributionCoverage" role="status"></p>
         <div id="writeAttributionBody"></div>
+        <details class="attribution-cron" id="writeAttributionHistory">
+          <summary>回查近 24 小时写入高峰</summary>
+          <p class="mini muted">每 5 分钟一段，保留最近 24 小时的内存记录。跨段采样归入结束时段，重启后重新累计。</p>
+          <label for="writeAttributionWindow">时段</label>
+          <select id="writeAttributionWindow"><option value="">写入量最高的一段</option></select>
+          <div id="writeAttributionHistoryBody" aria-live="polite"></div>
+        </details>
         <details class="attribution-cron" id="writeAttributionCron">
           <summary>查看宿主机 Cron 任务</summary>
           <p class="mini muted">上方服务汇总用于整盘对账。下方任务写入来自更细的进程采样。</p>

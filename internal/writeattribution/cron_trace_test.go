@@ -11,17 +11,17 @@ import (
 )
 
 func TestCronTraceDecodeAndMap(t *testing.T) {
-	line := `{"type":"printf","data":"write\t421\t4096\t270532610\tindexer\tmonitor.sh\tsearch.db\t/mnt/pool/search.db\n"}`
+	line := `{"type":"printf","data":"write\t421\t4096\t270532610\tfile_search_ser\tmonitor.sh\tfile_search_server\tsearch.db\t/mnt/pool/search.db\n"}`
 	kind, payload, _ := decodeTraceLine([]byte(line))
 	row, ok := parseTraceWrite(payload, map[string]bool{"258:2": true})
-	if kind != "write" || !ok || !row.Selected || row.Bytes != 4096 || row.Path != "/mnt/pool/search.db" || row.Parent != "monitor.sh" || row.PID != 421 {
+	if kind != "write" || !ok || !row.Selected || row.Bytes != 4096 || row.Process != "file_search_server" || row.Path != "/mnt/pool/search.db" || row.Parent != "monitor.sh" || row.PID != 421 {
 		t.Fatalf("unexpected event: %q, %+v", kind, row)
 	}
-	row, ok = parseTraceWrite("7\t12\t0\tlogger\tcron\tapp.log\t", map[string]bool{"0:0": true})
+	row, ok = parseTraceWrite("7\t12\t0\tlogger\tcron\tbusybox\tapp.log\t", map[string]bool{"0:0": true})
 	if !ok || row.Selected || row.Path != "app.log" {
 		t.Fatalf("unknown backing device with filename fallback: %+v", row)
 	}
-	if _, ok := parseTraceWrite("7\t-1\t0\tlogger\tcron\tapp.log\t", nil); ok {
+	if _, ok := parseTraceWrite("7\t-1\t0\tlogger\tcron\tbusybox\tapp.log\t", nil); ok {
 		t.Fatal("a failed write must not be accepted")
 	}
 	kind, _, lost := decodeTraceLine([]byte(`{"type":"lost_events","data":{"events":19}}`))
@@ -48,8 +48,29 @@ func TestCronTraceRetainsTotalsWhenDetailIsCapped(t *testing.T) {
 	if row := out.Rows[0]; row.Path != "/db" || row.Writes != 2 || row.Bytes != 60 {
 		t.Fatalf("unexpected top writer: %+v", row)
 	}
-	if out := m.snapshot(now.Add(window + traceBucketWidth)); out.Bytes != 0 || len(out.Rows) > 0 {
+	if top := out.Processes[0]; top.Name != "indexer" || top.Bytes != 60 || top.SelectedBytes != 60 {
+		t.Fatalf("unexpected process rollup: %+v", top)
+	}
+	if logger := out.Processes[1]; logger.UnknownBytes != traceBucketLimit || logger.Writes != traceBucketLimit {
+		t.Fatalf("process rollup dropped omitted file writes: %+v", logger)
+	}
+	if out := m.snapshot(now.Add(window + writeWindowWidth)); out.Bytes != 0 || len(out.Rows) > 0 {
 		t.Fatalf("expired events remained: %+v", out)
+	}
+}
+
+func TestCronTraceWindowRetainsLargeFilesAndIdentifiesOtherDevices(t *testing.T) {
+	var m cronTraceMeter
+	now := time.Now().Truncate(writeWindowWidth)
+	for i := range traceBucketLimit {
+		m.record(now, CronTraceRow{Process: "logger", Path: string(rune('A' + i)), Bytes: 1}, 0)
+	}
+	m.record(now, CronTraceRow{Process: "indexer", Path: "/index/new", Device: "179:4", Bytes: 4096}, 0)
+	m.record(now.Add(writeWindowWidth), CronTraceRow{Process: "logger", Path: "/later", Bytes: 9}, 0)
+	out := m.snapshotWindow(now.Add(writeWindowWidth), now)
+	if out.Bytes != 4096+traceBucketLimit || out.Rows[0].Path != "/index/new" ||
+		out.Processes[0].OtherBytes != 4096 || out.Processes[1].UnknownBytes != traceBucketLimit {
+		t.Fatalf("incorrect time window or large file was omitted: %+v", out)
 	}
 }
 
