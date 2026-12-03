@@ -1643,6 +1643,9 @@
 
   function renderDiskIOChartsAndPartitions() {
     const group = getActiveDiskGroup();
+    const deviceBadge = document.getElementById("bpsDeviceBadge");
+    deviceBadge.hidden = !group;
+    deviceBadge.textContent = group ? "/dev/" + group.disk.device : "";
     if (!group) {
       if (els.bpsChartHost) els.bpsChartHost.innerHTML = '<div class="empty-inline">暂无写入数据（需只读挂载主机 /proc）</div>';
       if (els.iopsChartHost) els.iopsChartHost.innerHTML = '<div class="empty-inline">暂无 IOPS 数据</div>';
@@ -3152,6 +3155,12 @@
           return escapeHtml(p.num + " " + p.unit);
         };
         const metric = (label, n) => '<div class="writer-item"><span class="mini muted">' + label + "</span><strong>" + amount(n) + "</strong></div>";
+        const recent = data.recent_device_write;
+        const rate = '<div class="writer-item"><span class="mini muted">整盘实时写入速度 · /dev/' + escapeHtml(data.device) +
+          '</span><strong>' + (recent ? fmtBytesPerSec(recent.bps) : "—") + '</strong><span class="mini muted">' +
+          (recent ? '最近 ' + duration(Math.max(1, Math.round(recent.seconds))) + ' · ' +
+            escapeHtml(String(recent.from).slice(11, 19)) + '–' + escapeHtml(String(recent.to).slice(11, 19)) +
+            ' · 写入 ' + amount(recent.bytes) : '等待两次连续采样') + '</span></div>';
         const rows = (writers, empty) => (writers || []).map((w) =>
           '<li class="writer-item"><div class="writer-top"><b>' + escapeHtml(w.name) +
           (w.group ? " · " + escapeHtml(w.group) : "") + "</b><span>" + (w.bytes ? amount(w.bytes) : "—") +
@@ -3188,7 +3197,7 @@
           (vmRows || '<li class="empty-inline">尚无两次可对照的虚拟机采样。</li>') +
           '</ul><p class="mini muted">每行独立对照同一时段。虚拟磁盘、进程与整盘是不同层的计数。缓存和文件系统会影响数值，不能直接相加或相减。</p></section>';
         const html = '<div class="attribution-metrics">' +
-          metric("设备实际写入", data.device_bytes) + metric("cgroup 已归因", data.attributed_bytes) +
+          rate + metric("近 24 小时设备实际写入", data.device_bytes) + metric("cgroup 已归因", data.attributed_bytes) +
           metric("未归因（含内核 / 文件系统）", data.unattributed_bytes) + metric("cgroup 超出设备计数", data.excess_bytes) +
           '</div><p class="mini muted">每次采样对账。未归因包含内核写回、文件系统元数据、未观测进程及采样缺口。超额单列，避免抵消缺口。</p>' +
           '<div class="attribution-rankings"><section><h3>容器 / 服务写入</h3><ul class="writers-list">' +

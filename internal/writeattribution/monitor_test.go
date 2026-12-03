@@ -72,6 +72,32 @@ func TestResetAndSamplingGap(t *testing.T) {
 	}
 }
 
+func TestLatestPhysicalDeviceWriteRate(t *testing.T) {
+	m := &Monitor{device: "nvme0n1"}
+	start := time.Now().Truncate(time.Minute)
+	for i, sectors := range []uint64{1000, 1080, 1100} {
+		m.record(sample{at: start.Add(time.Duration(i) * 5 * time.Second), id: "disk", sectors: sectors}, nil, "")
+	}
+	now := start.Add(10 * time.Second)
+	got := m.snapshot(now, false)
+	recent := got.RecentDeviceWrite
+	if got.DeviceBytes != 51200 || recent == nil || recent.Bytes != 10240 || recent.BPS != 2048 ||
+		recent.Seconds != 5 || !recent.From.Equal(start.Add(5*time.Second)) || !recent.To.Equal(now) {
+		t.Fatalf("unexpected latest physical rate: %+v; total %d", recent, got.DeviceBytes)
+	}
+	if got := m.snapshot(now.Add(maxInterval+time.Second), false); got.RecentDeviceWrite != nil {
+		t.Fatal("stale device rate is still present")
+	}
+	m.record(sample{at: now.Add(5 * time.Second), id: "disk", sectors: 1100}, nil, "")
+	if recent := m.snapshot(now.Add(5*time.Second), false).RecentDeviceWrite; recent == nil || recent.BPS != 0 {
+		t.Fatalf("valid zero rate should remain present: %+v", recent)
+	}
+	m.record(sample{at: now.Add(10 * time.Second), id: "new-disk", sectors: 10}, nil, "")
+	if got := m.snapshot(now.Add(10*time.Second), false); got.RecentDeviceWrite != nil {
+		t.Fatal("a physical device replacement must clear the rate")
+	}
+}
+
 func TestFastSamplesKeepCoverageAndBothReconciliationGaps(t *testing.T) {
 	now := time.Now().Truncate(time.Minute)
 	info, err := os.Stat(t.TempDir())

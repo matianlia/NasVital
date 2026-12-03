@@ -28,26 +28,35 @@ type Writer struct {
 	Files []fileHint `json:"active_files,omitempty"`
 }
 
+type DeviceWriteSample struct {
+	From    time.Time `json:"from"`
+	To      time.Time `json:"to"`
+	Seconds float64   `json:"seconds"`
+	Bytes   uint64    `json:"bytes"`
+	BPS     float64   `json:"bps"`
+}
+
 type Snapshot struct {
-	VirtualDisks         []VMDisk      `json:"virtual_disks,omitempty"`
-	VMNote               string        `json:"vm_note,omitempty"`
-	VMAt                 time.Time     `json:"vm_at"`
-	Device               string        `json:"device,omitempty"`
-	GeneratedAt          time.Time     `json:"generated_at"`
-	Available            bool          `json:"available"`
-	Note                 string        `json:"note,omitempty"`
-	DeviceSeconds        int           `json:"device_seconds"`
-	CgroupSeconds        int           `json:"cgroup_seconds"`
-	ProcessSeconds       int           `json:"process_seconds"`
-	DeviceBytes          uint64        `json:"device_bytes"`
-	AttributedBytes      uint64        `json:"attributed_bytes"`
-	OtherAttributedBytes uint64        `json:"other_attributed_bytes"`
-	UnattributedBytes    uint64        `json:"unattributed_bytes"`
-	ExcessBytes          uint64        `json:"excess_bytes"`
-	GroupWriters         []Writer      `json:"group_writers"`
-	ProcessWriters       []Writer      `json:"process_writers"`
-	DockerWrites         []DockerWrite `json:"docker_writes"`
-	DockerRecentSeconds  int           `json:"docker_recent_seconds"`
+	VirtualDisks         []VMDisk           `json:"virtual_disks,omitempty"`
+	VMNote               string             `json:"vm_note,omitempty"`
+	VMAt                 time.Time          `json:"vm_at"`
+	Device               string             `json:"device,omitempty"`
+	GeneratedAt          time.Time          `json:"generated_at"`
+	Available            bool               `json:"available"`
+	Note                 string             `json:"note,omitempty"`
+	DeviceSeconds        int                `json:"device_seconds"`
+	CgroupSeconds        int                `json:"cgroup_seconds"`
+	ProcessSeconds       int                `json:"process_seconds"`
+	DeviceBytes          uint64             `json:"device_bytes"`
+	AttributedBytes      uint64             `json:"attributed_bytes"`
+	OtherAttributedBytes uint64             `json:"other_attributed_bytes"`
+	UnattributedBytes    uint64             `json:"unattributed_bytes"`
+	ExcessBytes          uint64             `json:"excess_bytes"`
+	GroupWriters         []Writer           `json:"group_writers"`
+	ProcessWriters       []Writer           `json:"process_writers"`
+	DockerWrites         []DockerWrite      `json:"docker_writes"`
+	DockerRecentSeconds  int                `json:"docker_recent_seconds"`
+	RecentDeviceWrite    *DeviceWriteSample `json:"recent_device_write,omitempty"`
 }
 
 type sample struct {
@@ -86,6 +95,7 @@ type Monitor struct {
 	docker              dockerNames
 	dockerRecent        map[string]Writer
 	dockerRecentSeconds int
+	recentDeviceWrite   *DeviceWriteSample
 }
 
 func New(procRoot, sysRoot, device, hintDir string) (*Monitor, error) {
@@ -205,6 +215,7 @@ func (m *Monitor) record(current sample, processes []candidate, note string) {
 	m.at, m.note = current.at, note
 	m.active = nil
 	m.dockerRecent, m.dockerRecentSeconds = nil, 0
+	m.recentDeviceWrite = nil
 	if current.id != "" {
 		if m.lastID != "" && m.lastID != current.id {
 			m.history = nil
@@ -224,6 +235,11 @@ func (m *Monitor) record(current sample, processes []candidate, note string) {
 		device:    (current.sectors - old.sectors) * 512,
 		cgroupOK:  old.groupsOK && current.groupsOK,
 		processOK: old.processOK && current.processOK,
+	}
+	seconds := item.to.Sub(item.from).Seconds()
+	m.recentDeviceWrite = &DeviceWriteSample{
+		From: item.from, To: item.to, Seconds: seconds,
+		Bytes: item.device, BPS: float64(item.device) / seconds,
 	}
 	if item.cgroupOK {
 		groupDeltas := make(map[string]Writer)
@@ -415,6 +431,7 @@ func (m *Monitor) snapshot(now time.Time, includeProcesses bool) Snapshot {
 	}
 	out.OtherAttributedBytes = out.AttributedBytes - out.OtherAttributedBytes
 	if now.Sub(m.at) <= maxInterval {
+		out.RecentDeviceWrite = m.recentDeviceWrite
 		out.DockerRecentSeconds = m.dockerRecentSeconds
 		for id, recent := range m.dockerRecent {
 			row := containers[id]

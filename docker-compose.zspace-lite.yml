@@ -1,6 +1,6 @@
 services:
   nasvital:
-    image: nasvital:nvme-docker-writes-lite
+    image: nasvital:nvme-ssd-rate-lite
     container_name: NasVital
     restart: unless-stopped
     network_mode: bridge
